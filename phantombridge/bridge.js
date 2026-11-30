@@ -1924,7 +1924,7 @@ if (roomReplySecrets !== undefined) {
     const pk = getPublicKey(sk);
     if (usedKeys.has(pk)) throw new Error('Room reply identities must be distinct');
     usedKeys.add(pk);
-    const route = { room, sk, pk };
+    const route = { room, sk, pk, peerKeys: new Map() };
     roomRelayByRoom.set(room, route);
     roomRelayByPubkey.set(pk, route);
   }
@@ -1934,6 +1934,66 @@ function roomReplyRecipient(giftWrap) {
   if (!Array.isArray(giftWrap?.tags)) return undefined;
   const recipients = giftWrap.tags.filter(tag => Array.isArray(tag) && tag[0] === 'p');
   return recipients?.length === 1 ? recipients[0][1] : undefined;
+}
+
+// PhantomChat v2 signs the outer event with an ephemeral key. Authenticate
+// the sender by decrypting with the shared key of an authorized room member.
+function unwrapRoomReplyV2(event, {room, sk, pk, peerKeys}) {
+  if (event.kind !== 1059 || event.id !== getEventHash(event) || !verifyEvent(event)) throw new Error('Invalid v2 wrap');
+  if (typeof event.content !== 'string' || !/^[A-Za-z0-9_-]+$/.test(event.content)) throw new Error('Invalid v2 payload');
+  const data = Buffer.from(event.content, 'base64url');
+  if (data.length <= 28) throw new Error('Invalid v2 payload length');
+  for (const name of roomAgents.get(room) || []) {
+    const peer = agentByName.get(name);
+    if (!peer || !agentCanOperateRoom(name, room)) continue;
+    let plaintext;
+    try {
+      if (!peerKeys.has(peer)) {
+        const ecdh = crypto.createECDH('secp256k1');
+        ecdh.setPrivateKey(sk);
+        const shared = ecdh.computeSecret(Buffer.from('02' + peer, 'hex'));
+        peerKeys.set(peer, crypto.hkdfSync('sha256', shared, Buffer.alloc(0), 'pc-v2', 32));
+      }
+      const cipher = crypto.createDecipheriv('aes-256-gcm', peerKeys.get(peer), data.subarray(0, 12));
+      cipher.setAuthTag(data.subarray(-16));
+      plaintext = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]).toString('utf8');
+    } catch { continue; }
+    const rumor = JSON.parse(plaintext);
+    if (rumor?.kind !== 14 || typeof rumor.content !== 'string' || rumor.pubkey !== peer ||
+        roomReplyRecipient(rumor) !== pk || rumor.id !== getEventHash(rumor)) {
+      throw new Error('Invalid v2 room reply binding');
+    }
+    return rumor;
+  }
+  throw new Error('No authorized v2 room sender matched');
+}
+
+// An AUTH frame only starts authentication. Release the queued operation
+// when the relay acknowledges the matching signed event.
+function relayHandshake(ws, secretKey, ready, fail) {
+  let authId, timer, openTimer;
+  const cancel = () => {clearTimeout(timer); clearTimeout(openTimer);};
+  ws.onopen = () => {openTimer = setTimeout(ready, 800);};
+  return {
+    cancel,
+    handle(message) {
+      if (message[0] === 'AUTH' && typeof message[1] === 'string') {
+        cancel();
+        const event = finalizeEvent(makeAuthEvent(CONFIG.nostr.relay, message[1]), secretKey);
+        authId = event.id;
+        timer = setTimeout(() => fail(new Error('Relay AUTH acknowledgement timed out')), 8000);
+        ws.send(JSON.stringify(['AUTH', event]));
+        return true;
+      }
+      if (authId && message[0] === 'OK' && message[1] === authId) {
+        cancel();
+        authId = undefined;
+        if (message[2] === true) ready(); else fail(new Error('Relay rejected AUTH'));
+        return true;
+      }
+      return false;
+    },
+  };
 }
 
 async function publishDMWithKey(secretKey, recipientPk, content, title) {
@@ -1967,33 +2027,23 @@ async function publishDMWithKey(secretKey, recipientPk, content, title) {
   }, randomKey);
   const res = await new Promise((resolve, reject) => {
     const ws = new WebSocket(CONFIG.nostr.relay);
-    let sent = false;
-    const timer = setTimeout(() => { ws.close(); reject(new Error('timeout publicando DM')); }, 10000);
-    const sendEvent = () => {
-      if (sent) return;
-      sent = true;
-      ws.send(JSON.stringify(['EVENT', wrapped]));
-    };
-    ws.onopen = () => {
-      // Do not send the EVENT here: wait to see if the relay asks for AUTH.
-      // If no AUTH arrives within 800ms, publish directly (open relay).
-      setTimeout(() => { if (!sent) sendEvent(); }, 800);
-    };
+    const timer = setTimeout(() => finish(new Error("Relay publish timed out")), 12000);
+    const auth = relayHandshake(ws, secretKey, () => ws.send(JSON.stringify(["EVENT", wrapped])), finish);
+    function finish(error, accepted) {
+      clearTimeout(timer);
+      auth.cancel();
+      ws.close();
+      if (error) reject(error); else resolve(accepted);
+    }
     ws.onmessage = (e) => {
       let m;
-      try { m = JSON.parse(e.data.toString()); }
-      catch (err) { console.error('[nostr] publishDM: non-JSON frame ignored:', e.data.toString().slice(0, 120)); return; }
-      if (m[0] === 'AUTH') {
-        const ev = finalizeEvent(makeAuthEvent(CONFIG.nostr.relay, m[1]), secretKey);
-        ws.send(JSON.stringify(['AUTH', ev]));
-        setTimeout(sendEvent, 300);
-      } else if (m[0] === 'OK') {
-        if (m[1] === wrapped.id) { clearTimeout(timer); ws.close(); resolve(m[2]); }
-      } else if (m[0] === 'NOTICE') {
-        clearTimeout(timer); ws.close(); reject(new Error(m[1]));
-      }
+      try { m = JSON.parse(e.data.toString()); } catch { return; }
+      if (!Array.isArray(m) || auth.handle(m)) return;
+      if (m[0] === "OK" && m[1] === wrapped.id) finish(null, m[2] === true);
+      if (m[0] === "NOTICE") finish(new Error("Relay rejected publish"));
     };
-    ws.onerror = () => { clearTimeout(timer); reject(new Error('ws error')); };
+    ws.onerror = () => { clearTimeout(timer); auth.cancel(); reject(new Error("Relay connection failed")); };
+    ws.onclose = () => { clearTimeout(timer); auth.cancel(); reject(new Error("Relay closed before publish acknowledgement")); };
   });
   return res;
 }
@@ -2071,17 +2121,10 @@ function openIncomingSocket(secretKey, recipientPk, sockets) {
       console.log('[nostr] point fetch by id of', droppedIds.length, 'pending drop(s)');
     }
   };
-  let authSent = false;
-  let reqSent = false;
-  ws.onopen = () => {
-    // Do NOT send REQ here: with nip42_auth the relay serves only the
-    // historical backlog to an unauthenticated subscription, and live
-    // streaming stays dead. Wait for the AUTH challenge (or the 800ms
-    // fallback if the relay is open) and send REQ ONLY after authenticating.
-    setTimeout(() => {
-      if (!authSent && !reqSent) { reqSent = true; sendReq(); }
-    }, 800);
-  };
+  const auth = relayHandshake(ws, secretKey, sendReq, error => {
+    console.warn('[nostr] subscription authentication failed:', error.message);
+    ws.close();
+  });
   ws.onmessage = async (e) => {
     // M-04: cap on the raw frame size before parsing/decrypting.
     // A gift-wrap exceeding the cap is discarded without entering unwrapEvent().
@@ -2100,20 +2143,14 @@ function openIncomingSocket(secretKey, recipientPk, sockets) {
     let m;
     try { m = JSON.parse(e.data.toString()); }
     catch (err) { console.error('[nostr] subscribeIncoming: non-JSON frame ignored:', e.data.toString().slice(0, 120)); return; }
-    if (m[0] === 'AUTH') {
-      const ev = finalizeEvent(makeAuthEvent(CONFIG.nostr.relay, m[1]), secretKey);
-      ws.send(JSON.stringify(['AUTH', ev]));
-      authSent = true;
-      // Wait for the relay to validate the AUTH signature (asynchronous
-      // verification) before registering the subscription; otherwise the REQ
-      // is processed as unauthenticated and live streaming never arrives.
-      setTimeout(() => { if (!reqSent) { reqSent = true; sendReq(); } }, 300);
-    } else if (m[0] === 'EVENT') {
+    if (!Array.isArray(m) || auth.handle(m)) return;
+    if (m[0] === 'EVENT') {
       // M-05: enqueue with backpressure instead of launching N unbounded async handlers.
       if (roomReplyRecipient(m[2]) === recipientPk) enqueueGiftWrap(m[2]);
     }
   };
   ws.onclose = () => {
+    auth.cancel();
     sockets.delete(ws);
     console.error('[nostr] connection closed, reconnecting in 5s');
     setTimeout(() => openIncomingSocket(secretKey, recipientPk, sockets), 5000);
@@ -2183,7 +2220,9 @@ async function handleIncomingGiftWrap(giftWrap) {
     const roomReply = roomRelayByPubkey.get(recipient);
     let unwrapped;
     try {
-      unwrapped = unwrapAndVerifyGiftWrap(giftWrap, roomReply?.sk);
+      const isV2 = giftWrap.tags.some(tag => tag?.[0] === 'v' && tag[1] === 'pc-v2');
+      if (isV2 && !roomReply) return;
+      unwrapped = isV2 ? unwrapRoomReplyV2(giftWrap, roomReply) : unwrapAndVerifyGiftWrap(giftWrap, roomReply?.sk);
       if (roomReply && roomReplyRecipient(unwrapped) !== recipient) return;
     } catch (e) {
       console.warn('[nostr] gift-wrap invalid or unauthenticated, ignored:', e.message);
