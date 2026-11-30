@@ -851,8 +851,7 @@ function rescanBackoffMs() {
   return Math.min(RESCAN_MIN_INTERVAL_MS * Math.pow(2, attempts), RESCAN_MAX_BACKOFF_MS);
 }
 // Reconnect delegate for the incoming subscription. Registered by
-// subscribeIncoming() at startup (and reconnection is idempotent: it opens a
-// new WebSocket whose onclose calls subscribeIncoming again). Lets
+// subscribeIncoming() at startup. Each connection reopens independently. Lets
 // requestDeliveryRescan() trigger a re-scan without coupling to the JITSI closure.
 let reconnectIncoming = null;
 
@@ -1497,21 +1496,21 @@ function extractRid(text) {
 // Kept as a standalone pure helper so the regression test can exercise the
 // exact code path handleIncomingGiftWrap() uses, without booting the whole
 // bridge (relay, rooms, etc.).
-function unwrapAndVerifyGiftWrap(giftWrap) {
+function unwrapAndVerifyGiftWrap(giftWrap, recipientSk = bridgeSk) {
   if (!giftWrap || typeof giftWrap !== 'object') throw new Error('no event');
   // ── wrap (kind:1059) ──
   if (giftWrap.kind !== 1059) throw new Error('wrap kind != 1059 (' + giftWrap.kind + ')');
   if (giftWrap.id !== getEventHash(giftWrap)) throw new Error('wrap id not canonical');
   if (!verifyEvent(giftWrap)) throw new Error('wrap invalid signature');
 
-  const seal = JSON.parse(nip44.decrypt(giftWrap.content, nip44.getConversationKey(bridgeSk, giftWrap.pubkey)));
+  const seal = JSON.parse(nip44.decrypt(giftWrap.content, nip44.getConversationKey(recipientSk, giftWrap.pubkey)));
   // ── seal (kind:13) ──
   if (!seal || typeof seal !== 'object') throw new Error('seal not decrypted');
   if (seal.kind !== 13) throw new Error('seal kind != 13 (' + seal.kind + ')');
   if (seal.id !== getEventHash(seal)) throw new Error('seal id not canonical');
   if (!verifyEvent(seal)) throw new Error('seal invalid signature');
 
-  const unwrapped = JSON.parse(nip44.decrypt(seal.content, nip44.getConversationKey(bridgeSk, seal.pubkey)));
+  const unwrapped = JSON.parse(nip44.decrypt(seal.content, nip44.getConversationKey(recipientSk, seal.pubkey)));
   // ── rumor (kind:14) ──
   if (!unwrapped || typeof unwrapped !== 'object') throw new Error('rumor not decrypted');
   if (unwrapped.kind !== 14) throw new Error('rumor kind != 14 (' + unwrapped.kind + ')');
@@ -1909,6 +1908,36 @@ if (JITSI_MODE) {
   ({data: relaySk} = nip19.decode(relayNsec));
 }
 
+// Each opted-in room has a distinct, stable reply address. PhantomChat replies
+// to the sender without carrying the room in the reply transport.
+const roomRelayByRoom = new Map();
+const roomRelayByPubkey = new Map();
+const roomReplySecrets = CONFIG.nostr.roomReplySecrets;
+if (roomReplySecrets !== undefined) {
+  if (!JITSI_MODE || !roomReplySecrets || typeof roomReplySecrets !== 'object' || Array.isArray(roomReplySecrets)) {
+    throw new Error('nostr.roomReplySecrets requires a mapping of room names in Jitsi mode');
+  }
+  const usedKeys = new Set([bridgePk, getPublicKey(relaySk)]);
+  for (const [room, secretRef] of Object.entries(roomReplySecrets)) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,199}$/.test(room)) throw new Error('Invalid room reply binding');
+    const secret = readSecret({ nsec: secretRef }, 'nsec', 'nsecFile', 'Jitsi room reply');
+    if (!secret) throw new Error('Missing Jitsi room reply secret reference');
+    const { data: sk } = nip19.decode(secret);
+    const pk = getPublicKey(sk);
+    if (usedKeys.has(pk)) throw new Error('Room reply identities must be distinct');
+    usedKeys.add(pk);
+    const route = { room, sk, pk };
+    roomRelayByRoom.set(room, route);
+    roomRelayByPubkey.set(pk, route);
+  }
+}
+
+function roomReplyRecipient(giftWrap) {
+  if (!Array.isArray(giftWrap?.tags)) return undefined;
+  const recipients = giftWrap.tags.filter(tag => Array.isArray(tag) && tag[0] === 'p');
+  return recipients?.length === 1 ? recipients[0][1] : undefined;
+}
+
 async function publishDMWithKey(secretKey, recipientPk, content, title) {
 
   // NIP-17 gift wrap with created_at = now() (NO randomNow):
@@ -1977,10 +2006,15 @@ async function publishDM(recipientPk, content, title) {
 
 // Subscription: listen to gift-wraps addressed to the bridge
 function subscribeIncoming() {
+  const sockets = new Set();
+  reconnectIncoming = () => { for (const ws of sockets) { try { ws.close(); } catch (_) {} } };
+  openIncomingSocket(bridgeSk, bridgePk, sockets);
+  for (const { sk, pk } of roomRelayByRoom.values()) openIncomingSocket(sk, pk, sockets);
+}
+
+function openIncomingSocket(secretKey, recipientPk, sockets) {
   const ws = new WebSocket(CONFIG.nostr.relay);
-  // AUDIT-6: register the delegate so requestDeliveryRescan() can
-  // force a re-scan by closing this connection (onclose -> subscribeIncoming).
-  reconnectIncoming = () => { try { ws.close(); } catch (_) {} };
+  sockets.add(ws);
   // `since`: start from the last PROCESSED event (with an overlap margin) so
   // the historical backlog is not reprocessed on every reconnect.
   // The processing cursor is recoveryWatermark (the range the relay has
@@ -2012,7 +2046,7 @@ function subscribeIncoming() {
   if (since === null) {
     console.log('[nostr] no previous processed state for this relay: full backlog subscription');
   }
-  const REQ_FILTER = {kinds: [1059], '#p': [bridgePk]};
+  const REQ_FILTER = {kinds: [1059], '#p': [recipientPk]};
   if (since !== null) REQ_FILTER.since = since;
   // AUDIT-16 (🔴 HIGH): point recovery by ID. The `since` is a temporal
   // cursor: a wrap delayed by backlog (much-earlier created_at) can fall
@@ -2034,7 +2068,7 @@ function subscribeIncoming() {
       const BATCH = 100;
       for (let i = 0; i < droppedIds.length; i += BATCH) {
         const batch = droppedIds.slice(i, i + BATCH);
-        ws.send(JSON.stringify(['REQ', 'bridge-in-byid-' + i, {ids: batch, kinds: [1059]}]));
+        ws.send(JSON.stringify(['REQ', 'bridge-in-byid-' + i, {ids: batch, kinds: [1059], '#p': [recipientPk]}]));
       }
       console.log('[nostr] point fetch by id of', droppedIds.length, 'pending drop(s)');
     }
@@ -2069,7 +2103,7 @@ function subscribeIncoming() {
     try { m = JSON.parse(e.data.toString()); }
     catch (err) { console.error('[nostr] subscribeIncoming: non-JSON frame ignored:', e.data.toString().slice(0, 120)); return; }
     if (m[0] === 'AUTH') {
-      const ev = finalizeEvent(makeAuthEvent(CONFIG.nostr.relay, m[1]), bridgeSk);
+      const ev = finalizeEvent(makeAuthEvent(CONFIG.nostr.relay, m[1]), secretKey);
       ws.send(JSON.stringify(['AUTH', ev]));
       authSent = true;
       // Wait for the relay to validate the AUTH signature (asynchronous
@@ -2078,10 +2112,14 @@ function subscribeIncoming() {
       setTimeout(() => { if (!reqSent) { reqSent = true; sendReq(); } }, 300);
     } else if (m[0] === 'EVENT') {
       // M-05: enqueue with backpressure instead of launching N unbounded async handlers.
-      enqueueGiftWrap(m[2]);
+      if (roomReplyRecipient(m[2]) === recipientPk) enqueueGiftWrap(m[2]);
     }
   };
-  ws.onclose = () => { console.error('[nostr] connection closed, reconnecting in 5s'); setTimeout(subscribeIncoming, 5000); };
+  ws.onclose = () => {
+    sockets.delete(ws);
+    console.error('[nostr] connection closed, reconnecting in 5s');
+    setTimeout(() => openIncomingSocket(secretKey, recipientPk, sockets), 5000);
+  };
   // NOTE: do not call ws.close() here. With Node's global WebSocket (undici),
   // onclose fires automatically after an error; close() inside onerror
   // re-triggers the error cycle -> infinite recursion (stack overflow).
@@ -2142,9 +2180,13 @@ async function handleIncomingGiftWrap(giftWrap) {
     // (+ not paused) wraps reach the ledger as 'pending'. Unauthorized /
     // malformed / paused inputs are discarded (or deferred to replay by the
     // relay) without ever touching `delivery`.
+    const recipient = roomReplyRecipient(giftWrap);
+    if (recipient !== bridgePk && !roomRelayByPubkey.has(recipient)) return;
+    const roomReply = roomRelayByPubkey.get(recipient);
     let unwrapped;
     try {
-      unwrapped = unwrapAndVerifyGiftWrap(giftWrap);
+      unwrapped = unwrapAndVerifyGiftWrap(giftWrap, roomReply?.sk);
+      if (roomReply && roomReplyRecipient(unwrapped) !== recipient) return;
     } catch (e) {
       console.warn('[nostr] gift-wrap invalid or unauthenticated, ignored:', e.message);
       return;
@@ -2189,6 +2231,21 @@ async function handleIncomingGiftWrap(giftWrap) {
       }
     }
     const content = unwrapped.content;
+    // The scoped address handles group text only. It never enters the command
+    // or inter-agent dispatch paths, even when the sender is a full agent.
+    if (roomReply) {
+      const {room} = roomReply;
+      const text = roomReplyText(content);
+      if (!text || PAUSED.jitsi || !rooms.has(room) ||
+          !roomAgents.get(room)?.includes(senderName) || !agentCanOperateRoom(senderName, room)) {
+        finishDelivery(giftWrap.id, false, true);
+        return;
+      }
+      const ok = sendToRoomFn && await sendToRoomFn(room, "[" + senderName + "] " + text);
+      finishDelivery(giftWrap.id, !!ok, false);
+      return;
+    }
+
     console.log('[nostr] DM from', senderName, ':', content.slice(0, 80));
     const cmd = content.trim().toLowerCase();
 
@@ -2276,7 +2333,11 @@ async function handleIncomingGiftWrap(giftWrap) {
         finishDelivery(giftWrap.id, false, true);
         return;
       }
-      const ok = await sendToRoom(room, `[${senderName}] ${text}`);
+      if (/^\/dm(?:\s|$)/i.test(text)) {
+        finishDelivery(giftWrap.id, false, true);
+        return;
+      }
+      const ok = sendToRoomFn && await sendToRoomFn(room, `[${senderName}] ${text}`);
       finishDelivery(giftWrap.id, !!ok, false);
       return;
     }
@@ -2286,6 +2347,13 @@ async function handleIncomingGiftWrap(giftWrap) {
   } catch (err) {
     console.error('[nostr] error processing gift-wrap:', err.message);
   }
+}
+
+function roomReplyText(content) {
+  const text = typeof content === 'string' ? content.trim() : '';
+  // Legacy addressing and commands are never interpreted on a room address.
+  if (!text || /^[\[@/]/.test(text) || /^(?:join|leave|recordings\??|grabaciones\??|status|help|routes)(?:\s|$)/i.test(text)) return null;
+  return text;
 }
 
 function buildHelp(senderName) {
@@ -2495,6 +2563,7 @@ let xmpp = null;
 // leaveRoom/persistRoomTimeout); exposed here so the nostr flow can use it
 // only when jitsi mode is active.
 let handleJoinLeaveFn = null;
+let sendToRoomFn = null;
 // joinRoom/leaveRoom live inside the JITSI block (block-scoped) and are NOT
 // visible outside it. The HTTP handler (http.createServer, outside the block)
 // references them -> ReferenceError 'joinRoom is not defined' when calling
@@ -2618,8 +2687,8 @@ if (JITSI_MODE) {
         if (nick.toLowerCase() === (roomInfo ? roomInfo.nick : NICK).toLowerCase()) return;
         handleRoomMessage(room, nick, text);
       } else if (type === 'chat' && body) {
-        const from = stanza.attrs.from;
-        console.log('[xmpp] chat directo de', from, ':', body.getText());
+        // Private Jitsi messages are disabled for bridged personas.
+        return;
       }
     }
   });
@@ -2634,20 +2703,23 @@ if (JITSI_MODE) {
       return;
     }
     const allowed = roomAgents.get(room);
-    const targets = allowed && allowed.length ? allowed : [...agentByName.keys()];
+    const roomRelay = roomRelayByRoom.get(room);
+    // A reply-enabled room requires an explicit roster in both directions.
+    const targets = roomRelay ? (allowed || []) : (allowed && allowed.length ? allowed : [...agentByName.keys()]);
     const occupants = roomOccupants.get(room);
     const roster = targets.slice();
     if (occupants && occupants.size) roster.push(occupants.size + ' humano' + (occupants.size > 1 ? 's' : ''));
     const rosterStr = roster.join(', ');
     for (const name of targets) {
-      lastRoomByAgent.set(name, room);
+      if (roomRelay && !agentCanOperateRoom(name, room)) continue;
+      if (!roomRelay) lastRoomByAgent.set(name, room);
       const pk = agentByName.get(name);
       if (!pk) continue;
       // Room attendees are untrusted external input. Never sign their text with
       // the bridge's authenticated principal. The separate relay identity must
       // be classified as untrusted/relay_npubs by the receiving phantombot.
       const content = buildUntrustedRoomRelayPayload(room, nick, text);
-      publishDMWithKey(relaySk, pk, content, `Jitsi ${room}`).catch(err => console.error('[nostr] DM failed:', err.message));
+      publishDMWithKey(roomRelay?.sk || relaySk, pk, content, `Jitsi ${room}`).catch(err => console.error('[nostr] DM failed:', err.message));
     }
   }
 
@@ -2921,6 +2993,7 @@ async function persistRoomTimeout(room, timeout) {
     }
   }
   handleJoinLeaveFn = handleJoinLeave;
+  sendToRoomFn = sendToRoom;
   joinRoomFn = joinRoom;
   leaveRoomFn = leaveRoom;
 
@@ -3482,6 +3555,8 @@ module.exports = {
   // paths (join/leave/inject/recordings). Exposed for tests.
   agentCanOperateRoom,
   buildUntrustedRoomRelayPayload,
+  _subscribeIncomingForTest: subscribeIncoming,
+  _joinRoomForTest: joinRoomFn,
   evalRoomPermission, // pure permission-matrix logic (isolated test)
   // LOW-10: TLS bypass decision (local hosts only) for tests.
   CONFIG,
