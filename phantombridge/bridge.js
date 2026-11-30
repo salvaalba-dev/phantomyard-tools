@@ -69,7 +69,7 @@ const PAUSED = {
 
 // Kill-switch durability (WORKING-ANY-MODE): the per-side pause must survive
 // a restart/reconnect in EVERY mode (jitsi, nostr, both). It cannot depend
-// on `bridgeState` (which is only initialized in NOSTR_MODE): persist it in
+// on the delivery state: persist it in
 // its own file so a paused side stays paused in a jitsi-only deployment too.
 // CONFIG.pauseFile (optional) customizes the path; default next to the config.
 const PAUSE_FILE = CONFIG.pauseFile || path.join(path.dirname(CONFIG_PATH), '.bridge-pause.json');
@@ -1156,13 +1156,11 @@ process.on('SIGTERM', () => { flushState(); process.exit(0); });
 process.on('SIGINT', () => { flushState(); process.exit(0); });
 
 // Initialize the durable kill-switch (pause) FIRST, in ANY mode (jitsi,
-// nostr, both). It must not depend on bridgeState (which only exists in
-// NOSTR_MODE) — without its own file, a jitsi-only deployment would lose
-// the pause on restart.
+// nostr, both). Pause state is independent of the delivery ledger.
 loadPause();
 
-// Initialize state only in nostr/both mode (where the subscription exists)
-if (NOSTR_MODE) {
+// All supported modes subscribe to gift wraps and require durable delivery state.
+if (NOSTR_MODE || JITSI_MODE) {
   loadState();
   // If there was no previous state for this relay, initialize it so that
   // updateLastSeen()/markSeen() can persist from the very first event.

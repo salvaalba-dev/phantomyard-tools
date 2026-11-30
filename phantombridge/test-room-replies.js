@@ -1,6 +1,17 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const mode = process.env.PHANTOMBRIDGE_TEST_ROOM_MODE;
+if (!mode) {
+  for (const testMode of ['jitsi', 'both']) {
+    execFileSync(process.execPath, [__filename], {
+      env: {...process.env, PHANTOMBRIDGE_TEST_ROOM_MODE: testMode},
+      stdio: 'inherit',
+    });
+  }
+  process.exit(0);
+}
 const {EventEmitter} = require('node:events');
 const {setTimeout: delay} = require('node:timers/promises');
 const {generateSecretKey, getPublicKey, getEventHash, finalizeEvent, nip19} = require('nostr-tools');
@@ -18,7 +29,7 @@ process.env.TEST_ROOM_A = nip19.nsecEncode(keyA);
 process.env.TEST_ROOM_B = nip19.nsecEncode(keyB);
 process.env.TEST_XMPP_PASSWORD = 'synthetic';
 setup({
-  mode: 'both',
+  mode,
   xmpp: {password: 'env:TEST_XMPP_PASSWORD'},
   agents: {tester: getPublicKey(agentKey), other: getPublicKey(otherKey)},
   roomAgents: {'test-room-a': ['tester'], 'test-room-b': ['tester']},
