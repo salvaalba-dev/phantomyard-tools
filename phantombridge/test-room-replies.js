@@ -31,6 +31,7 @@ process.env.TEST_ROOM_B = nip19.nsecEncode(keyB);
 process.env.TEST_XMPP_PASSWORD = 'synthetic';
 setup({
   mode,
+  restrictJoinsToReplyRooms: true,
   xmpp: {password: 'env:TEST_XMPP_PASSWORD'},
   agents: {tester: getPublicKey(agentKey), other: getPublicKey(otherKey)},
   roomAgents: {'test-room-a': ['tester'], 'test-room-b': ['tester']},
@@ -136,7 +137,9 @@ async function until(predicate) {
 async function run() {
   const bridgePk = getPublicKey(nip19.decode(process.env.PHANTOMBRIDGE_TEST_NSEC).data);
   const publicKeys = [keyA, keyB].map(getPublicKey);
-  for (const room of rooms) await bridge._joinRoomForTest(room);
+  const unconfigured = await bridge._joinRoomForTest('room-without-reply-identity');
+  assert.deepEqual(unconfigured, {ok: false, error: 'room has no configured reply identity'});
+  for (const room of rooms) assert.equal((await bridge._joinRoomForTest(room)).ok, true);
   bridge._subscribeIncomingForTest();
   const subs = socketFrames.slice();
   await until(() => subs.length === 3 && subs.every(socket => socket.frames.some(frame => frame[0] === 'REQ')));

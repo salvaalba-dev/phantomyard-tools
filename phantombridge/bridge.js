@@ -2783,6 +2783,9 @@ if (JITSI_MODE) {
     if (typeof room !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(room)) {
       return {ok: false, error: 'invalid room name'};
     }
+    if (CONFIG.restrictJoinsToReplyRooms === true && !roomRelayByRoom.has(room)) {
+      return {ok: false, error: 'room has no configured reply identity'};
+    }
     if (typeof (opts.nick || NICK) !== 'string' || !/^[^\x00-\x1f\x7f/]{1,120}$/.test(opts.nick || NICK)) {
       return {ok: false, error: 'invalid nick'};
     }

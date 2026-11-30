@@ -53,7 +53,8 @@ versioned: the `config.json.bak` files contain secrets).
   authenticated, rostered agents while that room is active. The reply address
   cannot issue bridge commands, redirect to another room, or initiate private
   messages. Rooms without a binding keep the existing relay and explicit
-  room-send workflow.
+  room-send workflow. Set `restrictJoinsToReplyRooms: true` on a dedicated
+  instance to allow joins only for rooms with a configured reply identity.
 - **Permissions enforcement** (config):
   - `permissions.full` — agents with full access (may join/leave/inject in
     ANY room and list recordings).
