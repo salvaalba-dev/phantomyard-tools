@@ -90,7 +90,7 @@ function request(port, pathName, headers = {}) {
 
   await t('Jitsi room relaying uses a separate relay identity', () => {
     assert.ok(source.includes('relayNsec'));
-    assert.ok(source.includes('publishDMWithKey(relaySk'));
+    assert.ok(source.includes('publishDMWithKey(roomRelay?.sk || relaySk'));
     assert.ok(source.includes('phantombridge-relay:v1'));
   });
 
