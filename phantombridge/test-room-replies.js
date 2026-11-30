@@ -1,0 +1,148 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+const {setTimeout: delay} = require('node:timers/promises');
+const {generateSecretKey, getPublicKey, getEventHash, finalizeEvent, nip19} = require('nostr-tools');
+const nip44 = require('nostr-tools/nip44');
+const {setup} = require('./testlib.js');
+
+const agentKey = generateSecretKey();
+const otherKey = generateSecretKey();
+const relayKey = generateSecretKey();
+const keyA = generateSecretKey();
+const keyB = generateSecretKey();
+const rooms = ['test-room-a', 'test-room-b'];
+process.env.TEST_JITSI_RELAY = nip19.nsecEncode(relayKey);
+process.env.TEST_ROOM_A = nip19.nsecEncode(keyA);
+process.env.TEST_ROOM_B = nip19.nsecEncode(keyB);
+process.env.TEST_XMPP_PASSWORD = 'synthetic';
+setup({
+  mode: 'both',
+  xmpp: {password: 'env:TEST_XMPP_PASSWORD'},
+  agents: {tester: getPublicKey(agentKey), other: getPublicKey(otherKey)},
+  roomAgents: {'test-room-a': ['tester'], 'test-room-b': ['tester']},
+  routing: {permissions: {tester: ['other']}},
+  nostr: {
+    relay: 'ws://127.0.0.1:19999',
+    nsec: 'env:PHANTOMBRIDGE_TEST_NSEC',
+    relayNsec: 'env:TEST_JITSI_RELAY',
+    roomReplySecrets: {'test-room-a': 'env:TEST_ROOM_A', 'test-room-b': 'env:TEST_ROOM_B'},
+  },
+});
+
+const xmppLib = require('@xmpp/client');
+const xml = xmppLib.xml;
+const xmpp = new EventEmitter();
+const sent = [];
+
+xmpp.send = async (stanza) => {
+  if (stanza.is('message')) sent.push(stanza);
+  if (stanza.is('iq')) {
+    xmpp.emit('stanza', xml('iq', {type: 'result', id: stanza.attrs.id, from: 'focus.test'},
+      xml('conference', {xmlns: 'http://jitsi.org/protocol/focus', ready: 'true'})));
+  }
+};
+
+const socketFrames = [];
+globalThis.WebSocket = class {
+  constructor() {
+    this.frames = [];
+    socketFrames.push(this);
+    queueMicrotask(() => this.receive(['AUTH', 'test-challenge']));
+  }
+  send(frame) {
+    const data = JSON.parse(frame);
+    this.frames.push(data);
+    if (data[0] === 'EVENT') queueMicrotask(() => this.receive(['OK', data[1].id, true]));
+  }
+  receive(frame) {
+    return this.onmessage({data: JSON.stringify(frame)});
+  }
+  close() {}
+};
+
+const Module = require('node:module');
+const load = Module._load;
+Module._load = function (name, ...args) {
+  if (name === '@xmpp/client') return {...xmppLib, client: () => xmpp};
+  return load.call(this, name, ...args);
+};
+const bridge = require('./bridge.js');
+Module._load = load;
+
+function wrap(senderKey, recipient, content, claimedRecipient = recipient) {
+  const created_at = Math.floor(Date.now() / 1000);
+  const rumor = {kind: 14, created_at, pubkey: getPublicKey(senderKey), tags: [['p', claimedRecipient]], content};
+  rumor.id = getEventHash(rumor);
+  const seal = finalizeEvent({
+    kind: 13, created_at, tags: [], content: nip44.encrypt(JSON.stringify(rumor),
+      nip44.getConversationKey(senderKey, recipient)),
+  }, senderKey);
+  const ephemeral = generateSecretKey();
+  return finalizeEvent({
+    kind: 1059, created_at, tags: [['p', recipient]], content: nip44.encrypt(JSON.stringify(seal),
+      nip44.getConversationKey(ephemeral, recipient)),
+  }, ephemeral);
+}
+
+function decodeSent(event) {
+  const seal = JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(agentKey, event.pubkey)));
+  return JSON.parse(nip44.decrypt(seal.content, nip44.getConversationKey(agentKey, seal.pubkey)));
+}
+
+async function until(predicate) {
+  for (let i = 0; i < 80; i++) {
+    if (predicate()) return;
+    await delay(25);
+  }
+  assert.fail('Timed out waiting for expected bridge activity');
+}
+
+async function run() {
+  const bridgePk = getPublicKey(nip19.decode(process.env.PHANTOMBRIDGE_TEST_NSEC).data);
+  const publicKeys = [keyA, keyB].map(getPublicKey);
+  for (const room of rooms) await bridge._joinRoomForTest(room);
+  bridge._subscribeIncomingForTest();
+  const subs = socketFrames.slice();
+  await until(() => subs.length === 3 && subs.every(socket => socket.frames.some(frame => frame[0] === 'REQ')));
+  assert.deepEqual(subs.map(socket => socket.frames.find(frame => frame[0] === 'AUTH')[1].pubkey),
+    [bridgePk, ...publicKeys]);
+  assert.deepEqual(subs.map(socket => socket.frames.find(frame => frame[0] === 'REQ')[2]['#p']),
+    [[bridgePk], ...publicKeys.map(pk => [pk])]);
+
+  const conference = '@conference.meet.example.com';
+  for (const [i, room] of rooms.entries()) {
+    xmpp.emit('stanza', xml('message', {type: 'groupchat', from: room + conference + '/human'},
+      xml('body', {}, 'Question ' + i)));
+  }
+  xmpp.emit('stanza', xml('message', {type: 'chat', from: rooms[0] + conference + '/human'},
+    xml('body', {}, 'private test')));
+  await until(() => socketFrames.flatMap(socket => socket.frames).filter(frame => frame[0] === 'EVENT').length === 2);
+  assert.equal(socketFrames.length, subs.length + 2, 'Private Jitsi input must not publish');
+  const forwarded = socketFrames.slice(3).map(socket => decodeSent(socket.frames.find(frame => frame[0] === 'EVENT')[1]));
+  for (const [i, message] of forwarded.entries()) {
+    assert.equal(message.pubkey, publicKeys[i]);
+    assert.match(message.content, new RegExp('Question ' + i));
+  }
+
+  // Reply to B first, then A. A must never be redirected by the last room seen.
+  const replyB = wrap(agentKey, publicKeys[1], 'Answer B');
+  const replyA = wrap(agentKey, publicKeys[0], 'Answer A');
+  const rejected = [
+    wrap(agentKey, publicKeys[0], '/dm someone private text'),
+    wrap(agentKey, publicKeys[0], '@other private text'),
+    wrap(agentKey, publicKeys[0], 'join [test-room-b]'),
+    wrap(agentKey, publicKeys[0], '[test-room-b] redirect'),
+    wrap(otherKey, publicKeys[0], 'Agent outside roster'),
+  ];
+  await subs[2].receive(['EVENT', 'bridge-in', replyB]);
+  await subs[1].receive(['EVENT', 'bridge-in', replyA]);
+  for (const event of rejected) await subs[1].receive(['EVENT', 'bridge-in', event]);
+  await until(() => sent.length >= 2 && rejected.every(event => bridge.isSeen(event.id) && bridge.deliveryStatus(event.id) === null));
+  assert.deepEqual(sent.map(stanza => [stanza.attrs.type, stanza.attrs.to.split('@')[0], stanza.getChildText('body')]).sort(),
+    [['groupchat', rooms[0], '[tester] Answer A'], ['groupchat', rooms[1], '[tester] Answer B']]);
+  assert.equal(socketFrames.length, subs.length + 2, 'Inter-agent routing must not run');
+}
+
+run().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });

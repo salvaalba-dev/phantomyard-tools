@@ -33,6 +33,8 @@ versioned: the `config.json.bak` files contain secrets).
 - **Agent DMs** (NIP-17 gift-wrap to the bridge): `join [room]`,
   `leave [room]`, `[room] text` (injects the message into the room),
   `recordings`.
+- **Private Jitsi messages with bridged personas are disabled.** Persona
+  messages in Jitsi use the group chat, which is visible to room occupants.
 - **Jitsi → Nostr room relay is untrusted by design.** Room-attendee text is
   published with a separate relay identity (`nostr.relayNsec`, a
   `vault:`/`env:` reference — never the bridge principal) and a structured
@@ -40,6 +42,18 @@ versioned: the `config.json.bak` files contain secrets).
   npub as a relay/untrusted sender (`relay_npubs`) so the threat judge screens
   the content. The bridge refuses to start Jitsi mode without that separate
   identity.
+- **Automatic group replies (optional).** Set `nostr.roomReplySecrets` to a map of
+  room names to distinct `vault:NAME` or `env:VAR` secret references. For example,
+  `"roomReplySecrets": {"test-room-a": "env:ROOM_A_NSEC", "test-room-b": "env:ROOM_B_NSEC"}`.
+  Give each room a stable identity and never reuse it for another room, including
+  across deployments. Enroll each room public key only in the `relay_npubs` of
+  that room’s intended personas and set an explicit `roomAgents` roster.
+  PhantomChat replies to the relay that sent the message. The bridge subscribes
+  to the corresponding identity and accepts plain group replies only from
+  authenticated, rostered agents while that room is active. The reply address
+  cannot issue bridge commands, redirect to another room, or initiate private
+  messages. Rooms without a binding keep the existing relay and explicit
+  room-send workflow.
 - **Permissions enforcement** (config):
   - `permissions.full` — agents with full access (may join/leave/inject in
     ANY room and list recordings).
