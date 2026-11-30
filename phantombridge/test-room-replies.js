@@ -13,6 +13,7 @@ if (!mode) {
   process.exit(0);
 }
 const {EventEmitter} = require('node:events');
+const {createCipheriv, createECDH, hkdfSync, randomBytes} = require('node:crypto');
 const {setTimeout: delay} = require('node:timers/promises');
 const {generateSecretKey, getPublicKey, getEventHash, finalizeEvent, nip19} = require('nostr-tools');
 const nip44 = require('nostr-tools/nip44');
@@ -65,6 +66,13 @@ globalThis.WebSocket = class {
   send(frame) {
     const data = JSON.parse(frame);
     this.frames.push(data);
+    if (data[0] === 'AUTH') {
+      this.receive(['OK', 'unrelated-event-id', true]);
+      setTimeout(() => {
+        assert.ok(!this.frames.some(frame => frame[0] === 'REQ' || frame[0] === 'EVENT'));
+        this.receive(['OK', data[1].id, true]);
+      }, 380);
+    }
     if (data[0] === 'EVENT') queueMicrotask(() => this.receive(['OK', data[1].id, true]));
   }
   receive(frame) {
@@ -95,6 +103,21 @@ function wrap(senderKey, recipient, content, claimedRecipient = recipient) {
     kind: 1059, created_at, tags: [['p', recipient]], content: nip44.encrypt(JSON.stringify(seal),
       nip44.getConversationKey(ephemeral, recipient)),
   }, ephemeral);
+}
+
+function wrapV2(senderKey, recipient, content, claimedSender = getPublicKey(senderKey)) {
+  const tags = [['p', recipient], ['v', 'pc-v2']];
+  const created_at = Math.floor(Date.now() / 1000);
+  const rumor = {kind: 14, created_at, pubkey: claimedSender, tags, content};
+  rumor.id = getEventHash(rumor);
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(senderKey);
+  const shared = ecdh.computeSecret(Buffer.from('02' + recipient, 'hex'));
+  const key = hkdfSync('sha256', shared, Buffer.alloc(0), 'pc-v2', 32);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  const data = Buffer.concat([nonce, cipher.update(JSON.stringify(rumor)), cipher.final(), cipher.getAuthTag()]);
+  return finalizeEvent({kind: 1059, created_at, tags, content: data.toString('base64url')}, generateSecretKey());
 }
 
 function decodeSent(event) {
@@ -138,14 +161,16 @@ async function run() {
   }
 
   // Reply to B first, then A. A must never be redirected by the last room seen.
-  const replyB = wrap(agentKey, publicKeys[1], 'Answer B');
+  const replyB = wrapV2(agentKey, publicKeys[1], 'Answer B');
   const replyA = wrap(agentKey, publicKeys[0], 'Answer A');
   const rejected = [
     wrap(agentKey, publicKeys[0], '/dm someone private text'),
     wrap(agentKey, publicKeys[0], '@other private text'),
     wrap(agentKey, publicKeys[0], 'join [test-room-b]'),
     wrap(agentKey, publicKeys[0], '[test-room-b] redirect'),
-    wrap(otherKey, publicKeys[0], 'Agent outside roster'),
+    wrapV2(otherKey, publicKeys[0], 'Agent outside roster'),
+    wrapV2(agentKey, publicKeys[0], 'Sender impersonation', getPublicKey(otherKey)),
+    wrapV2(agentKey, publicKeys[0], '/dm someone private text'),
   ];
   await subs[2].receive(['EVENT', 'bridge-in', replyB]);
   await subs[1].receive(['EVENT', 'bridge-in', replyA]);
