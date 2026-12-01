@@ -339,6 +339,21 @@ service and its dedicated bridge. The recorder and document delivery use
 their existing configuration. If an enrollment is interrupted, reconcile
 the four configuration files and check the bridge pause before removing
 the corresponding root-owned enrollment lock in `/run`.
+
+To keep other channels online during enrollment, apply
+[`patches/phantombot-live-relay-npubs.patch`](patches/phantombot-live-relay-npubs.patch)
+to a compatible PhantomBot source tree and deploy the rebuilt listener. Create
+a separate JSON file containing `[]`, owned and replaceable only by root,
+with read access for the persona and traversal to the file in its parent
+directories. Set `PHANTOMCHAT_LIVE_RELAY_NPUBS_FILE` in the listener service
+environment to its absolute path. After starting that build, add
+`liveRelayNpubsFile` with the same absolute path to the enrollment profile.
+Future enrollments append only to this registry and restart only the idle
+dedicated bridge. Existing room keys in `phantomchat.json` still work. New keys
+are accepted only in the screened relay tier. When rolling back, remove
+`liveRelayNpubsFile` from the profile before reverting the listener, and
+transfer the new room keys to `relay_npubs` if those rooms must stay active.
+
 - **Permissions enforcement** (config):
   - `permissions.full` — agents with full access (may join/leave/inject in
     ANY room and list recordings).
