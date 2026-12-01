@@ -8,7 +8,7 @@ const path = require('node:path');
 const {createRoomPresenter} = require('./room-presenter');
 const {addMedia} = require('./add-presenter-media');
 const {driveId} = require('./presenter-drive');
-const {publicAddress, publicWebUrl} = require('./presenter-web');
+const {webDestination, publicWebUrl, webEgressSettings} = require('./presenter-web');
 
 async function checkMeetingCatalog() {
   const tmp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'meeting-catalog-test-'));
@@ -49,12 +49,31 @@ async function checkMeetingCatalog() {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(await presenter.start('room-a', 'Example, abre la web https://example.com/'), {id: 'web', web: true});
     assert.equal(published.at(-1).webUrl, 'https://example.com/');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await presenter.start('room-a', 'me gustaria qu eme muestres la web de example.com'),
+      {id: 'web', web: true});
+    assert.equal(published.at(-1).webUrl, 'https://example.com/');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await presenter.start('room-a', 'Example, ¿me muestras la web de example.com/a?x=1?'),
+      {id: 'web', web: true});
+    assert.equal(published.at(-1).webUrl, 'https://example.com/a?x=1');
+    assert.deepEqual(await presenter.start('room-a', 'Example, ¿me muestras la web de example.com?', () => false),
+      {denied: true});
+    assert.deepEqual(await presenter.start('room-a', 'Example, abre la web http://example.com/'), {denied: true});
     assert.deepEqual(await presenter.start('room-a', 'Example, abre la web https://localhost/'), {denied: true});
     assert.equal(publicWebUrl('https://example.com:8443/'), null);
     assert.equal(publicWebUrl('https://alice:secret@example.com/'), null);
-    assert.equal(await publicAddress('example.com', async () => ['93.184.215.14']), '93.184.215.14');
-    await assert.rejects(publicAddress('example.com', async () => ['93.184.215.14', '127.0.0.1']));
-    await assert.rejects(publicAddress('example.com', async () => ['93.184.215.14'], new Set(['93.184.215.14'])));
+    const tokenFile = path.join(tmp, 'egress-token');
+    const egress = {url: 'https://egress.example.test:8443', tokenFile};
+    assert.equal(webEgressSettings(egress).url, egress.url);
+    assert.throws(() => webEgressSettings({...egress, url: 'http://egress.example.test'}), /isolated web egress/);
+    assert.throws(() => webEgressSettings({...egress, url: 'https://user:secret@egress.example.test'}), /isolated web egress/);
+    const resolve = async () => ['93.184.215.14'];
+    const local = new Set(['93.184.215.14']);
+    assert.deepEqual(await webDestination('example.com', resolve), {address: '93.184.215.14', isolated: false});
+    await assert.rejects(webDestination('example.com', resolve, local));
+    assert.deepEqual(await webDestination('example.com', resolve, local, true), {isolated: true});
+    await assert.rejects(webDestination('example.com', async () => ['93.184.215.14', '127.0.0.1'], local, true));
   } finally {
     await new Promise(resolve => drive.close(resolve));
     await fs.rm(tmp, {recursive: true, force: true});
@@ -75,6 +94,14 @@ async function checkManagedCatalog(config) {
       async lookup(argv, room) { return room === 'room-a' ? 'dept-a' : 'dept-b'; },
       async publish(job) { played.push(job); job.ready(); },
     });
+    const sharedWeb = createRoomPresenter({...registered, web: true}, {
+      async lookup() { return 'dept-a'; },
+      async publish(job) { played.push(job); job.ready(); },
+    });
+    assert.equal(sharedWeb.start('room-a', '¿me muestras la web de example.com?'), null);
+    assert.deepEqual(await sharedWeb.start('room-a', 'First, ¿me muestras la web de example.com?'),
+      {id: 'web', web: true});
+    assert.equal(played.pop().webUrl, 'https://example.com/');
     const pdf = path.join(temp, 'sample.pdf');
     const video = path.join(temp, 'sample.mp4');
     const webm = path.join(temp, 'sample.webm');

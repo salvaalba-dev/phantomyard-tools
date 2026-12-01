@@ -3,8 +3,12 @@
 const {spawn} = require('node:child_process');
 const {resolve4} = require('node:dns/promises');
 const http = require('node:http');
+const https = require('node:https');
+const fs = require('node:fs/promises');
 const net = require('node:net');
 const os = require('node:os');
+const path = require('node:path');
+const {timingSafeEqual} = require('node:crypto');
 
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/;
 const reserved = new net.BlockList();
@@ -32,19 +36,65 @@ function publicWebUrl(value) {
   return null;
 }
 
-async function publicAddress(host, resolve = resolve4, local = new Set()) {
+async function webDestination(host, resolve = resolve4, local = new Set(), allowIsolated = false) {
   if (!publicHost(host)) throw new Error('Public hostname required');
   const addresses = await resolve(host);
-  if (!addresses.length || addresses.some(addr => !net.isIPv4(addr) || reserved.check(addr) || local.has(addr))) {
+  if (!addresses.length || addresses.some(addr => !net.isIPv4(addr) || reserved.check(addr))) {
     throw new Error('Public IPv4 destinations required');
   }
-  return addresses[0];
+  if (addresses.some(addr => local.has(addr))) {
+    if (!allowIsolated) throw new Error('Local IPv4 destinations are blocked');
+    return {isolated: true};
+  }
+  return {address: addresses[0], isolated: false};
 }
 
-async function openProxy(blockedHost) {
+function webEgressSettings(config) {
+  const endpoint = new URL(config.url);
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
+      endpoint.pathname !== '/' || endpoint.search || endpoint.hash ||
+      !path.isAbsolute(config.tokenFile) ||
+      (config.caFile !== undefined && !path.isAbsolute(config.caFile))) {
+    throw new Error('Invalid isolated web egress configuration');
+  }
+  return {url: endpoint.origin, tokenFile: config.tokenFile, caFile: config.caFile};
+}
+
+async function readToken(file) {
+  const token = (await fs.readFile(file, 'utf8')).trim();
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('Invalid web egress token');
+  return token;
+}
+
+function egressTunnel(egress, authority, downstream) {
+  return new Promise((resolve, reject) => {
+    const request = https.request(egress.url, {
+      method: 'CONNECT', path: authority, agent: false, ca: egress.ca,
+      headers: {'Proxy-Authorization': 'Bearer ' + egress.token},
+    });
+    const cancel = () => request.destroy();
+    downstream.once('close', cancel);
+    request.setTimeout(8000, cancel);
+    request.once('error', reject);
+    request.once('connect', (response, socket, head) => {
+      downstream.off('close', cancel);
+      if (response.statusCode !== 200 || downstream.destroyed) {
+        socket.destroy();
+        return reject(new Error('Web egress denied the connection'));
+      }
+      if (head.length) socket.unshift(head);
+      resolve(socket);
+    });
+    request.end();
+  });
+}
+
+async function openProxy(blockedHost, {egress, gateway} = {}) {
   const local = new Set(Object.values(os.networkInterfaces()).flat().map(info => info.address));
   const sockets = new Set();
-  const proxy = http.createServer({maxHeaderSize: 4096}, (req, res) => res.writeHead(403).end());
+  const deny = (req, res) => res.writeHead(403).end();
+  const proxy = gateway ? https.createServer({maxHeaderSize: 4096, ...gateway.tls}, deny)
+    : http.createServer({maxHeaderSize: 4096}, deny);
   function watch(socket) {
     sockets.add(socket);
     socket.setTimeout(15000, () => socket.destroy());
@@ -55,18 +105,26 @@ async function openProxy(blockedHost) {
   proxy.on('connect', async (req, downstream, head) => {
     const host = /^([a-z0-9.-]+):443$/.exec(req.url)?.[1];
     if (!host || host === blockedHost) return downstream.destroy();
+    if (gateway) {
+      const provided = Buffer.from(req.headers['proxy-authorization'] ?? '');
+      if (provided.length !== gateway.authorization.length ||
+          !timingSafeEqual(provided, gateway.authorization)) return downstream.destroy();
+    }
     try {
-      const address = await publicAddress(host, resolve4, local);
+      const {address, isolated} = await webDestination(host, resolve4, local, Boolean(egress));
       if (downstream.destroyed) return;
-      const upstream = net.connect({host: address, port: 443, family: 4});
+      const upstream = isolated ? await egressTunnel(egress, host + ':443', downstream)
+        : net.connect({host: address, port: 443, family: 4});
       watch(upstream);
       downstream.once('close', () => upstream.destroy());
       upstream.once('close', () => downstream.destroy());
-      upstream.once('connect', () => {
+      const pipe = () => {
         downstream.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head.length) upstream.write(head);
         downstream.pipe(upstream).pipe(downstream);
-      });
+      };
+      if (isolated) pipe();
+      else upstream.once('connect', pipe);
     } catch {
       downstream.destroy();
     }
@@ -74,7 +132,7 @@ async function openProxy(blockedHost) {
   proxy.maxConnections = 32;
   await new Promise((resolve, reject) => {
     proxy.once('error', reject);
-    proxy.listen(0, '127.0.0.1', resolve);
+    proxy.listen(gateway?.port ?? 0, gateway?.bind ?? '127.0.0.1', resolve);
   });
   return {
     port: proxy.address().port,
@@ -129,8 +187,13 @@ function devTools(browser, signal) {
   });
 }
 
-async function openWebPresentation({chrome, profile, env, host, url, signal}) {
-  const proxy = await openProxy(host);
+async function openWebPresentation({chrome, profile, env, host, url, signal, webEgress}) {
+  const egress = webEgress && {
+    url: webEgress.url,
+    token: await readToken(webEgress.tokenFile),
+    ca: webEgress.caFile && await fs.readFile(webEgress.caFile),
+  };
+  const proxy = await openProxy(host, {egress});
   let browser;
   let closed = false;
   const close = () => {
@@ -181,4 +244,21 @@ async function openWebPresentation({chrome, profile, env, host, url, signal}) {
   }
 }
 
-module.exports = {publicAddress, publicWebUrl, openWebPresentation};
+module.exports = {webDestination, publicWebUrl, openWebPresentation, webEgressSettings};
+
+if (require.main === module) {
+  (async () => {
+    const config = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
+    if (!net.isIP(config.bind) || !Number.isInteger(config.port) || config.port < 1024 ||
+        config.port > 65535 || !publicHost(config.blockedHost)) throw new Error('Invalid gateway configuration');
+    const proxy = await openProxy(config.blockedHost, {gateway: {
+      bind: config.bind, port: config.port,
+      authorization: Buffer.from('Bearer ' + await readToken(config.tokenFile)),
+      tls: {key: await fs.readFile(config.keyFile), cert: await fs.readFile(config.certFile)},
+    }});
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => proxy.close());
+  })().catch(() => {
+    console.error('Unable to start isolated web egress');
+    process.exitCode = 1;
+  });
+}
