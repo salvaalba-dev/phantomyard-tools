@@ -73,6 +73,7 @@ def organizer_link(org, evidence, *, host, issuer, key, now):
         "context": {
             "user": {
                 "id": opaque,
+                "moderator": True,
                 "phantommeet_organizer": opaque,
                 "phantommeet_expires": expires,
             }

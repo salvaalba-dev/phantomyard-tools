@@ -1,0 +1,76 @@
+import json
+import time
+from urllib.parse import urlsplit
+
+import pytest
+from phantommeet.organizer_issuer import proof_link
+
+
+@pytest.fixture
+def issuer(tmp_path):
+    org = tmp_path / "org.yaml"
+    org.write_text(
+        "humans:\n  - id: human\n    telegram_user_id: 931\n", encoding="utf-8"
+    )
+    key = tmp_path / "issuer.key"
+    key.write_bytes(b"synthetic-key-for-test-only-0123456789")
+    config = {
+        "orgFile": org,
+        "keyFile": key,
+        "host": "meet.example.test",
+        "issuer": "phantommeet",
+        "listeners": {"1500": {"account": "alma", "persona": "alma"}},
+        "orderLookup": [str(tmp_path / "verified-order")],
+    }
+    request = {
+        "room": "isolated-room",
+        "persona": "alma",
+        "channel": "telegram",
+        "sender": "931",
+        "sent_at": int(time.time()),
+    }
+    order = {"room": "isolated-room", "requester": "human", "ordered_by": "alma"}
+    return config, request, order
+
+
+def issue(issuer, peer=(123, 1500, 1000)):
+    config, request, order = issuer
+
+    def lookup(argv, **_kwargs):
+        assert argv == [*config["orderLookup"], request["room"]]
+        return json.dumps(order)
+
+    return proof_link(config, request, peer, get_pid=lambda account: 123, run=lookup)
+
+
+def test_native_listener_and_verified_order_issue_room_bound_link(issuer):
+    url = urlsplit(issue(issuer))
+    assert (url.scheme, url.hostname, url.path) == (
+        "https",
+        "meet.example.test",
+        "/isolated-room",
+    )
+    assert url.query.startswith("jwt=")
+
+
+@pytest.mark.parametrize("peer", [(999, 1500, 1000), (123, 1501, 1000)])
+def test_rejects_other_process_or_user(issuer, peer):
+    with pytest.raises(ValueError):
+        issue(issuer, peer)
+
+
+@pytest.mark.parametrize(
+    ("source", "field", "value"),
+    [
+        (1, "persona", "pepa"),
+        (1, "sender", "932"),
+        (1, "sent_at", 1),
+        (2, "room", "another-room"),
+        (2, "ordered_by", "pepa"),
+        (2, "requester", "another"),
+    ],
+)
+def test_rejects_mismatched_sender_persona_or_order(issuer, source, field, value):
+    issuer[source][field] = value
+    with pytest.raises(ValueError):
+        issue(issuer)

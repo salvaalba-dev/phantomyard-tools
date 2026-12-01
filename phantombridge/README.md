@@ -331,7 +331,7 @@ role and a current attestation bound to that exact room, occupant,
 and XMPP session. Guest names and self-asserted participant metadata
 provide no authority. The proof is invalidated on leave or role loss.
 
-Configure Jitsi's standard token authentication and room verification
+Configure Jitsi's token authentication, room verification and token affiliation
 on the designated test host first. Install
 `phantommeet/prosody/mod_phantommeet_organizer.lua` in the Prosody plugin
 path and load it on the conference MUC. Set
@@ -342,20 +342,31 @@ and Jitsi's token validator.
 The bridge must receive MUC presence with the real JID exposed to it.
 The organizer bridge option is disabled by default.
 
-The existing verified-channel integration calls
-`python3 -m phantommeet.organizer_link --org /etc/phantom/org.yaml
---host meet.example.org --issuer phantom-meet --key-file /run/credentials/jitsi-signing-key`
-with an authenticated JSON envelope on stdin. The fields are `room`,
-`organizer` (the PhantomOrg human ID recorded in the verified order),
-`sender_channel`, and `sender_id`. The caller must independently verify
-the exact order and obtain the sender envelope from its trusted runtime.
-Do not expose the issuer as an agent tool or accept speaker fields from
-chat text. Send the returned short-lived link only to that verified
-human over the originating channel. Keep it out of group invitations,
-logs, browser referrers, and request access logs. The organizer opens it
-at meeting time, and guests use the ordinary link. Provision and test
-the verified-channel issuer and Prosody integration before enabling this
-option in a shared bridge.
+Apply `patches/phantombot-organizer-issuer.patch` to the compatible native
+listener. A root-owned, non-writable `/etc/phantommeet/host-link-routes.json`
+opts in each listener with a JSON array of records such as
+`{"uid":1500,"persona":"alma","origin":"https://meet.example.org"}`.
+The verified human requests `/jitsihost <room>` in the same private
+Telegram or Nostr channel where they ordered the room. The listener
+uses the native sender envelope and sends the short-lived link privately
+through that transport. Guests use the ordinary room URL.
+
+Run `python3 -m phantommeet.organizer_issuer --config <protected-json>`
+as a root systemd service with a socket unit listening at
+`/run/phantommeet-organizer/issuer.sock`. Keep the parent directory
+root-owned and non-writable by other users. Grant socket access only to
+the opted-in listeners using `SocketMode=0660` and a dedicated
+`SocketGroup`. The JSON includes `host`, `issuer`, `keyFile`, `orgFile`,
+`orderLookup` (an absolute argv prefix) and `listeners` (UID keys with
+`account` and `persona` values). The issuer checks the Unix peer against
+the configured user's `phantombot.service` main process, loads the
+verified order, and matches its requester against PhantomOrg.
+`phantommeet/ops/read-organizer-order.py --routing-directory <absolute-path>`
+adapts an existing routing library that exposes the verified order.
+Keep the configuration, key, and lookup code protected from listener
+writes. Keep links out of group invitations, logs, browser referrers,
+and request access logs. Validate the full flow on an isolated Jitsi
+deployment before enabling the shared bridge.
 
 #### Shared bridge
 
