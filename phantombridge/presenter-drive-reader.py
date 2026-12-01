@@ -91,7 +91,7 @@ class DriveReader:
             file_id = parents[0]
         raise OutsideScope("Drive item is outside the approved folders")
 
-    def pdf_by_name(self, name):
+    def resolve_name(self, name):
         escaped = name.replace("\\", "\\\\").replace("'", "\\'")
         parameters = {
             "q": f"trashed = false and name = '{escaped}'",
@@ -111,7 +111,12 @@ class DriveReader:
                     scope = self.scope_snapshot(file_id)
                 except OutsideScope:
                     continue
-                if scope[0].get("name") != name:
+                document = scope[0]
+                if (
+                    document.get("name") != name
+                    or document.get("capabilities", {}).get("canDownload") is not True
+                    or document.get("mimeType") not in EDITABLE | {"application/pdf"}
+                ):
                     continue
                 if found is not None and found != file_id:
                     raise ValueError("Ambiguous Drive name")
@@ -119,15 +124,13 @@ class DriveReader:
             if not page.get("nextPageToken"):
                 if found is None:
                     raise ValueError("Drive document unavailable")
-                return self.pdf(found, name=name)
+                return found
             parameters["pageToken"] = page["nextPageToken"]
         raise ValueError("Too many Drive name matches")
 
-    def pdf(self, file_id, *, name=None):
+    def pdf(self, file_id):
         scope = self.scope_snapshot(file_id)
         document = scope[0]
-        if name is not None and document.get("name") != name:
-            raise ValueError("Drive document changed before download")
         if document.get("capabilities", {}).get("canDownload") is not True:
             raise ValueError("Drive download forbidden")
         mime_type = document.get("mimeType")
@@ -157,10 +160,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if self.path not in {"/", "/by-name"} or not 1 <= size <= 800:
+            if self.path not in {"/", "/resolve-name"} or not 1 <= size <= 800:
                 raise ValueError("Invalid request")
             target = self.rfile.read(size).decode("utf-8")
-            by_name = self.path == "/by-name"
+            by_name = self.path == "/resolve-name"
             if by_name and (
                 not target.strip()
                 or len(target) > 200
@@ -173,13 +176,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             reader = DriveReader(
                 credentials.token, self.server.roots, excluded=self.server.excluded
             )
-            data = reader.pdf_by_name(target) if by_name else reader.pdf(target)
+            data = (
+                reader.resolve_name(target).encode("ascii")
+                if by_name
+                else reader.pdf(target)
+            )
         except Exception:  # noqa: BLE001 - keep Workspace errors and file IDs private
             self.send_response(404)
             self.end_headers()
             return
         self.send_response(200)
-        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Type", "text/plain" if by_name else "application/pdf")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

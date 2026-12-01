@@ -2781,6 +2781,7 @@ if (JITSI_MODE) {
           const conversation = conversationPresenter?.start(text, persona =>
             moderator && roomModerators.get(room)?.get(nick) === moderator && canPresent(persona, roomPresenter.shared), {
             dedicated: roomPresenter.shared ? undefined : CONFIG.roomPresenter.persona,
+            driveScope: persona => roomPresenter.driveDepartment(room, persona),
             perform: (persona, plan, authorize) => roomPresenter.applyPlan(room, persona, plan, authorize),
           });
           const started = conversation || roomPresenter.start(room, text, canPresent);

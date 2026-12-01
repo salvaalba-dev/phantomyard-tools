@@ -300,6 +300,11 @@ under the persona's Unix account. Use a systemd socket with `Accept=no`
 and `SocketMode=0660`, restricting its group to the assigned bridge.
 The planner reads the group's message on stdin, runs a screened persona
 turn without tools or history, and returns one typed presentation action.
+For Drive, pass an absolute path to a root-managed JSON map of department
+IDs to the persona's Drive reader sockets as the third planner argument.
+Give the planner service read access to these sockets. The persona's
+planner resolves the name via its scoped reader and returns the resolved
+file ID. The bridge only hands that ID to the reader for export and display.
 In a shared bridge the moderator names the intended persona. In a
 dedicated bridge the sole persona can be addressed implicitly.
 
