@@ -50,7 +50,9 @@ function meetingDirectory(root, department, room, create = false) {
   for (const segment of room === undefined ? [department] : [department, room]) {
     directory = path.join(directory, segment);
     if (create) {
-      try { fs.mkdirSync(directory, {mode: 0o2750}); }
+      // The shared root supplies setgid inheritance. Dedicated DynamicUser
+      // units may prohibit requesting setgid in the mkdir mode.
+      try { fs.mkdirSync(directory, {mode: 0o750}); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
     }
     try { trustedDirectory(directory); }
