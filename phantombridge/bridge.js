@@ -2784,7 +2784,7 @@ if (JITSI_MODE) {
                 : result.missing ? 'El archivo no está en el catálogo de esta reunión.'
                 : 'No se pudo iniciar la presentación.';
               if (!PAUSED.jitsi && !PAUSED.nostr && rooms.get(room) === roomInfo) {
-                return sendToRoomFn(room, '[PhantomMeet] ' + notice);
+                return sendToRoomFn(room, '[PhantomMeet] ' + notice, {logBody: false});
               }
             }).catch(error => console.error('[presenter] Could not send room status:', error.message));
             return;
@@ -3092,15 +3092,15 @@ async function persistRoomTimeout(room, timeout) {
     }
   }, 30000);
 
-  async function sendToRoom(room, text) {
+  async function sendToRoom(room, text, {logBody = true} = {}) {
     if (PAUSED.jitsi) { console.log('[xmpp] send to', room, 'rejected: jitsi paused'); return false; }
     const roomJid = room + ROOM_SUFFIX;
     try {
       await xmpp.send(xml('message', {to: roomJid, type: 'groupchat'}, xml('body', {}, text)));
-      console.log('[xmpp] ->', room, ':', text.slice(0, 80));
+      if (logBody) console.log('[xmpp] ->', room, ':', text.slice(0, 80));
       return true;
     } catch (err) {
-      console.error('[xmpp] error send:', err.message);
+      console.error('[xmpp] error send:', logBody ? err.message : 'Unable to send presenter status');
       return false;
     }
   }

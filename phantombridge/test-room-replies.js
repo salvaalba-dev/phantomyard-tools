@@ -250,8 +250,16 @@ async function run() {
     xml('body', {}, prompt), xml('delay', {xmlns: 'urn:xmpp:delay'})));
   xmpp.emit('stanza', xml('message', {type: 'chat', from}, xml('body', {}, prompt)));
   assert.equal(publications.length, 0);
-  xmpp.emit('stanza', xml('message', {type: 'groupchat', from}, xml('body', {}, prompt)));
-  await until(() => sent.length === 3);
+  const originalLog = console.log;
+  const presenterLogs = [];
+  console.log = (...parts) => presenterLogs.push(parts.join(' '));
+  try {
+    xmpp.emit('stanza', xml('message', {type: 'groupchat', from}, xml('body', {}, prompt)));
+    await until(() => sent.length === 3);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(presenterLogs.every(line => !line.includes('Presentación iniciada: demo')));
   assert.equal(publications.length, 1);
   assert.equal(publications[0].room, rooms[0]);
   assert.equal(sent[2].getChildText('body'), '[PhantomMeet] Presentación iniciada: demo');
