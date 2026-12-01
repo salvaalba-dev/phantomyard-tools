@@ -115,6 +115,41 @@ upper-left region of the desktop share. It defaults to `1` and accepts
 values from `0.25` to `1`. This setting also affects the video seen by
 participants. PDFs keep their existing framing.
 
+#### Adding approved files to a catalog
+
+Set `catalogDirectory` to an absolute, administrator-owned directory in
+each shared persona's policy. On a dedicated bridge, set it directly in
+`roomPresenter`. Use a separate directory for each persona, with an
+administrator-owned path and a group that allows the bridge and its media
+worker to read it. On Linux, create the directory with mode `2750`.
+Keep this directory outside persona state. Restart the bridge once after
+adding the setting. Existing `decks` and `videos` entries can coexist with
+the managed catalog.
+
+Run the following as the catalog directory owner, using an approved local
+file that may be shown to everyone in the authorized meeting:
+
+```bash
+node add-presenter-media.js --config /etc/example-bridge/config.json \
+  --persona example --type pdf --alias agenda --file /srv/approved/agenda.pdf
+node add-presenter-media.js --config /etc/example-bridge/config.json \
+  --persona example --type video --alias intro --file /srv/approved/intro.mp4
+```
+
+The command copies the file and rejects aliases already used for the same
+media type. The files are readable by the catalog group on Linux. New
+entries are available without editing bridge config or restarting the
+service. The command checks the file size and container signature. The
+presenter checks whether it can open and render the media at playback.
+Use the existing moderator commands `show the presentation agenda` and
+`play the video intro`, prefixed by the persona's name and a comma.
+
+The command does not change a persona's assigned departments. Shared
+bridges still require a matching department from the verified room order.
+On a dedicated bridge, the existing room enrollment and moderator checks
+apply. Give a file its own alias if it must remain available alongside a
+new version.
+
 #### Shared bridge
 
 On a shared bridge, put the `decks` and `videos` under `personas`. Each

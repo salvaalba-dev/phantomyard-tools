@@ -1,8 +1,60 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const {createRoomPresenter} = require('./room-presenter');
+const {addMedia} = require('./add-presenter-media');
+
+async function checkManagedCatalog(config) {
+  const temp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'presenter-catalog-'));
+  try {
+    const directory = path.join(temp, 'approved');
+    await fs.mkdir(directory, {mode: 0o750});
+    const registered = {...config, personas: {
+      first: {...config.personas.first, catalogDirectory: directory},
+      second: config.personas.second,
+    }};
+    const played = [];
+    const bridge = createRoomPresenter(registered, {
+      async lookup(argv, room) { return room === 'room-a' ? 'dept-a' : 'dept-b'; },
+      async publish(job) { played.push(job); job.ready(); },
+    });
+    const pdf = path.join(temp, 'sample.pdf');
+    const video = path.join(temp, 'sample.mp4');
+    const webm = path.join(temp, 'sample.webm');
+    await fs.writeFile(pdf, '%PDF-1.7\n');
+    await fs.writeFile(video, Buffer.from('000000146674797069736f6d', 'hex'));
+    await fs.writeFile(webm, Buffer.from('1a45dfa38b4282847765626d', 'hex'));
+    assert.equal(bridge.start('room-a', 'first, show presentation meeting'), null);
+    await assert.rejects(addMedia(registered, 'second', 'pdf', 'meeting', pdf), /no managed catalog/);
+    await assert.rejects(addMedia(registered, 'first', 'pdf', '../meeting', pdf), /Invalid catalog/);
+    await assert.rejects(addMedia(registered, 'first', 'pdf', 'demo', pdf), /bridge configuration/);
+    await assert.rejects(addMedia(registered, 'first', 'video', 'meeting', pdf), /Media content/);
+    await addMedia(registered, 'first', 'pdf', 'meeting', pdf);
+    const race = await Promise.allSettled([
+      addMedia(registered, 'first', 'video', 'meeting', video),
+      addMedia(registered, 'first', 'video', 'meeting', webm),
+    ]);
+    assert.equal(race.filter(result => result.status === 'fulfilled').length, 1);
+    assert.match(race.find(result => result.status === 'rejected').reason.message, /already registered/);
+    assert.equal(bridge.start('room-a', 'second, play the video meeting'), null);
+    assert.deepEqual(await bridge.start('room-b', 'first, play the video meeting'), {denied: true});
+    assert.deepEqual(await bridge.start('room-a', 'first, show presentation meeting'), {id: 'meeting'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await bridge.start('room-a', 'first, play video meeting'), {id: 'meeting', video: true});
+    assert.deepEqual(played.map(job => job.file), ['meeting.pdf', 'meeting.video'].map(name => path.join(directory, name)));
+    if (process.getuid) {
+      const {mode} = await fs.stat(played[0].file);
+      assert.equal(mode & 0o777, 0o640);
+      await fs.symlink(pdf, path.join(directory, 'elsewhere.pdf'));
+      assert.equal(bridge.start('room-a', 'first, show presentation elsewhere'), null);
+    }
+  } finally {
+    await fs.rm(temp, {recursive: true, force: true});
+  }
+}
 
 async function main() {
   const file = path.resolve('demo.pdf');
@@ -93,6 +145,7 @@ async function main() {
   assert.throws(() => createRoomPresenter({...sharedConfig, personas: {
     first: {departments: ['dept-a'], videos: {demo: file}},
   }}), /\.mp4 or \.webm/);
+  await checkManagedCatalog(sharedConfig);
 }
 
 main().catch(error => {
