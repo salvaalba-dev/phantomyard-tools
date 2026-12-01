@@ -2495,6 +2495,7 @@ function buildUntrustedRoomRelayPayload(room, nick, text) {
 // Jitsi (XMPP MUC) — only if JITSI_MODE
 // ---------------------------------------------------------------------------
 const rooms = new Map();         // room -> {joinedAt, nick, agents: [names]}
+let pendingRoomJoins = 0;
 const pendingIQs = new Map();    // id -> {resolve, reject, timer}
 const discoPings = new Map();    // id -> {room, timer}
 const DEFAULT_TIMEOUT_MIN = 15;
@@ -2798,6 +2799,7 @@ if (JITSI_MODE) {
     const nick = opts.nick || NICK;
     console.log('[xmpp] joining', roomJid, 'as', nick);
     let allocError = null;
+    pendingRoomJoins++;
     try {
       try {
         await allocateConference(roomJid);
@@ -2821,6 +2823,8 @@ if (JITSI_MODE) {
     } catch (err) {
       console.error('[xmpp] error join', room, err.message);
       return {ok: false, error: err.message};
+    } finally {
+      pendingRoomJoins--;
     }
   }
 
@@ -3417,8 +3421,12 @@ const server = http.createServer((req, res) => {
     if (!requireAdmin(req, res)) { req.pause(); return; }
     handleBody(async (body) => {
       try {
-        const {side, paused} = parseBody(body);
+        const {side, paused, onlyIfIdle} = parseBody(body);
         if (typeof paused !== 'boolean') { res.statusCode = 400; return res.end(JSON.stringify({ok: false, error: 'paused must be boolean'})); }
+        if (onlyIfIdle === true && (side !== 'jitsi' || !paused || PAUSED.jitsi || rooms.size || pendingRoomJoins)) {
+          res.statusCode = 409;
+          return res.end(JSON.stringify({ok: false, error: 'Jitsi is paused or has an active or pending room'}));
+        }
         const state = setPaused(side, paused);
         console.log('[bridge] pause', side, '=', paused, '(state:', JSON.stringify(state) + ')');
         if (side === 'jitsi' || side === 'both') {
@@ -3439,8 +3447,10 @@ const server = http.createServer((req, res) => {
       ok: true,
       mode: MODE,
       paused: {...PAUSED},
+      supportsIdlePause: true,
       nick: NICK,
       rooms: JITSI_MODE ? [...rooms.keys()] : [],
+      replyRooms: JITSI_MODE ? [...roomRelayByRoom.keys()] : [],
       roomNicks: JITSI_MODE ? Object.fromEntries([...rooms.entries()].map(([r, i]) => [r, i.nick])) : {},
       roomAgents: JITSI_MODE ? Object.fromEntries(roomAgents) : {},
       roomTimeouts: JITSI_MODE ? Object.fromEntries(roomTimeouts) : {},
