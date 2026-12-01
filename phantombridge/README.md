@@ -55,6 +55,58 @@ versioned: the `config.json.bak` files contain secrets).
   messages. Rooms without a binding keep the existing relay and explicit
   room-send workflow. Set `restrictJoinsToReplyRooms: true` on a dedicated
   instance to allow joins only for rooms with a configured reply identity.
+  A deployment can opt into automatic enrollment from PhantomMeet using the
+  root-managed [room enrollment helper](#automatic-meeting-room-enrollment).
+
+### Automatic meeting room enrollment
+
+Use a dedicated bridge for each enrolled persona. Configure a root-owned
+`/etc/phantombridge/room-enrollment.json` with an entry named after the
+persona's Unix account:
+
+```json
+{
+  "pb-example": {
+    "persona": "example",
+    "department": "project-example",
+    "bridgeConfig": "/etc/phantombridge-example/config.json",
+    "bridgeSecrets": "/etc/phantombridge-example/secrets.env",
+    "joinRoutes": "/etc/phantombridge-example/join-routes.json",
+    "chatConfig": "/home/pb-example/.local/share/phantombot/personas/example/phantomchat.json",
+    "bridgeUnit": "phantombridge-example.service",
+    "personaUnit": "phantombot.service",
+    "orderLookup": ["/usr/bin/python3", "/opt/meeting-orders/lookup.py"]
+  }
+}
+```
+
+The order lookup is read-only. It receives one argument, `room:<name>`,
+and must verify the authoritative meeting order before printing its project
+identifier as its only output. The bridge must use `mode: "jitsi"`, one agent,
+an environment-backed admin token, and `restrictJoinsToReplyRooms: true`.
+Keep the profile, bridge configuration, and helper installation (including
+dependencies and all parent directories) under administrator control.
+
+Allow only the configured persona account to invoke the installed helper
+through sudo, with its normal environment reset and no SETENV grant:
+
+```sudoers
+pb-example ALL=(root) NOPASSWD: /opt/phantombridge/enroll-meeting-room.js *
+```
+
+Make the installed helper executable. Set the PhantomMeet manifest option
+`invite.room_enroller: ["/usr/bin/sudo", "-n", "/opt/phantombridge/enroll-meeting-room.js"]`
+alongside the existing `invite.order_writer`. The helper requires an exact
+room argument and derives the project and persona from the Unix account.
+The invitation verifies the order, enrolls the room, then notifies. A dry
+run skips enrollment. If the bridge has a live or pending join, retry when
+it is idle. The invitation runs in a separate user systemd scope so it
+can complete after the persona service reloads its relay configuration.
+The helper changes the relay allowlist for that persona and restarts its
+service and its dedicated bridge. The recorder and document delivery use
+their existing configuration. If an enrollment is interrupted, reconcile
+the four configuration files and check the bridge pause before removing
+the corresponding root-owned enrollment lock in `/run`.
 - **Permissions enforcement** (config):
   - `permissions.full` — agents with full access (may join/leave/inject in
     ANY room and list recordings).

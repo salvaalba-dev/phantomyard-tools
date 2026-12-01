@@ -42,6 +42,7 @@ def _render_script(
     tmp_path: Path,
     order_writer: list[str] | None = None,
     org_file: Path | None = None,
+    room_enroller: list[str] | None = None,
 ) -> Path:
     """Render the invite tool for PERSONA pointing at ``bridge_url``."""
     manifest = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
@@ -50,6 +51,8 @@ def _render_script(
         manifest["invite"]["order_writer"] = order_writer
     if org_file is not None:
         manifest["invite"]["org_file"] = str(org_file)
+    if room_enroller is not None:
+        manifest["invite"]["room_enroller"] = room_enroller
     content = render_tool_content(
         manifest["invite"]["tool"], PERSONA, manifest, manifest["language"]
     )
@@ -260,6 +263,38 @@ def _order_writer(tmp_path: Path) -> list[str]:
 
 
 ROUTING_ARGS = ("--department", "operations", "--requester", "Test organizer")
+
+
+def test_group_enrollment_between_order_and_notice(tmp_path: Path, monkeypatch) -> None:
+    """A failed enrollment withholds the invitation, and dry run has no side effects."""
+    monkeypatch.setenv("PHANTOMMEET_INVITE_SCOPE", "1")
+    enroller = tmp_path / "enroll.py"
+    enroller.write_text(
+        "import os, sys\n"
+        "with open(os.environ['FAKE_PHANTOMBOT_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write('enroll:' + sys.argv[1] + '\\n')\n"
+        "sys.exit(int(os.environ.get('ENROLL_EXIT', '0')))\n",
+        encoding="utf-8",
+    )
+    with fake_bridge({"ready": True}) as url:
+        script = _render_script(
+            url, tmp_path, _order_writer(tmp_path),
+            room_enroller=[sys.executable, str(enroller)],
+        )
+        bindir, log = _fake_phantombot(tmp_path)
+        preview = _run(script, bindir, log, dry_run=True, extra_args=ROUTING_ARGS)
+        assert preview.returncode == 0 and not _log_lines(log)
+        success = _run(script, bindir, log, extra_args=ROUTING_ARGS)
+        assert success.returncode == 0, success.stderr
+        order, enrollment, notice = _log_lines(log)
+        assert enrollment == "enroll:" + json.loads(order.removeprefix("order:"))["--room"]
+        assert notice.startswith("notify")
+        log.unlink()
+        monkeypatch.setenv("ENROLL_EXIT", "1")
+        failed = _run(script, bindir, log, extra_args=ROUTING_ARGS)
+        assert failed.returncode == 2
+        assert len(_log_lines(log)) == 2
+        assert "invitation withheld" in failed.stderr
 
 
 def test_order_precedes_invitation_and_preserves_literal_values(tmp_path: Path) -> None:
