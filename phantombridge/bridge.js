@@ -29,6 +29,7 @@ const {nip19, finalizeEvent, generateSecretKey, getPublicKey, getEventHash, veri
 const nip44 = require('nostr-tools/nip44');
 const {makeAuthEvent} = require('nostr-tools/nip42');
 const {loadOrgRouting} = require('./org-routing.js');
+const {createRoomPresenter} = require('./room-presenter.js');
 
 const CONFIG_PATH = process.argv[2] || (process.env.PHANTOMBRIDGE_CONFIG || './config.json');
 
@@ -52,6 +53,7 @@ const { warnIfRelayNotCanonical } = require('./canonical-relays.js');
 const MODE = (CONFIG.mode || 'jitsi').toLowerCase();
 const JITSI_MODE = MODE === 'jitsi' || MODE === 'both';
 const NOSTR_MODE = MODE === 'nostr' || MODE === 'both';
+const roomPresenter = JITSI_MODE && CONFIG.roomPresenter ? createRoomPresenter(CONFIG.roomPresenter) : null;
 
 // ---------------------------------------------------------------------------
 // Per-side pause (kill-switch) — runtime, via HTTP POST /pause
@@ -236,6 +238,7 @@ function setPaused(side, val) {
     // Activating: apply to RAM (fail-closed), then persist.
     if (side === 'both') { PAUSED.jitsi = true; PAUSED.nostr = true; }
     else PAUSED[side] = true;
+    if (PAUSED.jitsi || PAUSED.nostr) roomPresenter?.stop();
     if (!persistPause()) {
       throw new Error('failed to persist the pause durably (kill-switch only in RAM, but applied)');
     }
@@ -1152,8 +1155,13 @@ function updateLastSeen(tsIgnored) {
 // Flush on exit (SIGTERM/SIGINT/normal exit)
 function flushStateOnExit() { flushState(); }
 process.on('exit', flushStateOnExit);
-process.on('SIGTERM', () => { flushState(); process.exit(0); });
-process.on('SIGINT', () => { flushState(); process.exit(0); });
+function stopBridge() {
+  roomPresenter?.stop();
+  flushState();
+  process.exit(0);
+}
+process.on('SIGTERM', stopBridge);
+process.on('SIGINT', stopBridge);
 
 // Initialize the durable kill-switch (pause) FIRST, in ANY mode (jitsi,
 // nostr, both). Pause state is independent of the delivery ledger.
@@ -2502,6 +2510,7 @@ const DEFAULT_TIMEOUT_MIN = 15;
 const ALONE_GRACE_MS = 30000;
 const roomTimeouts = new Map();
 const roomOccupants = new Map();
+const roomModerators = new Map();
 const aloneTimers = new Map();
 const lastActivity = new Map();
 
@@ -2636,11 +2645,15 @@ if (JITSI_MODE) {
   });
 
   xmpp.on('error', (err) => console.error('[xmpp] error:', err.message));
-  xmpp.on('offline', () => console.log('[xmpp] offline'));
+  xmpp.on('offline', () => {
+    roomPresenter?.stop();
+    console.log('[xmpp] offline');
+  });
   xmpp.on('online', async (address) => {
     console.log('[xmpp] online as', address.toString());
     const prev = [...rooms.entries()];
     rooms.clear();
+    roomModerators.clear();
     for (const [room, {nick, displayName}] of prev) await joinRoom(room, {nick, displayName});
     for (const room of CONFIG.startRooms || []) await joinRoom(room);
   });
@@ -2691,6 +2704,12 @@ if (JITSI_MODE) {
       const room = roomJid ? roomJid.replace(ROOM_SUFFIX, '') : '';
       const selfNick = (rooms.get(room) || {}).nick || NICK;
       if (rooms.has(room) && nick && nick.toLowerCase() !== selfNick.toLowerCase() && nick.toLowerCase() !== 'focus') {
+        if (roomPresenter && roomJid === room + ROOM_SUFFIX) {
+          const moderators = roomModerators.get(room);
+          const item = stanza.getChild('x', 'http://jabber.org/protocol/muc#user')?.getChild('item');
+          if (!stanza.attrs.type && item?.attrs.role === 'moderator') moderators?.add(nick);
+          else if (stanza.attrs.type === 'unavailable' || item) moderators?.delete(nick);
+        }
         const occ = roomOccupants.get(room) || new Set();
         if (stanza.attrs.type === 'unavailable') {
           occ.delete(nick);
@@ -2723,6 +2742,24 @@ if (JITSI_MODE) {
         const room = roomJid.replace(ROOM_SUFFIX, '');
         const roomInfo = rooms.get(room);
         if (nick.toLowerCase() === (roomInfo ? roomInfo.nick : NICK).toLowerCase()) return;
+        if (roomPresenter && roomJid === room + ROOM_SUFFIX && roomModerators.get(room)?.has(nick) &&
+            !stanza.getChild('delay', 'urn:xmpp:delay') && !stanza.getChild('x', 'jabber:x:delay') &&
+            !PAUSED.jitsi && !PAUSED.nostr && roomRelayByRoom.has(room) &&
+            roomAgents.get(room)?.includes(CONFIG.roomPresenter.persona) &&
+            agentCanOperateRoom(CONFIG.roomPresenter.persona, room)) {
+          const started = roomPresenter.start(room, text);
+          if (started) {
+            void started.then(result => {
+              const notice = result.id ? 'Presentación iniciada: ' + result.id
+                : result.busy ? 'Ya hay una presentación en curso.'
+                : 'No se pudo iniciar la presentación.';
+              if (!PAUSED.jitsi && !PAUSED.nostr && rooms.get(room) === roomInfo) {
+                return sendToRoomFn(room, '[PhantomMeet] ' + notice);
+              }
+            }).catch(error => console.error('[presenter] Could not send room status:', error.message));
+            return;
+          }
+        }
         handleRoomMessage(room, nick, text);
       } else if (type === 'chat' && body) {
         // Private Jitsi messages are disabled for bridged personas.
@@ -2817,6 +2854,7 @@ if (JITSI_MODE) {
       rooms.set(room, {joinedAt: Date.now(), nick, displayName});
       lastActivity.set(room, Date.now());
       roomOccupants.set(room, new Set());
+      if (roomPresenter) roomModerators.set(room, new Set());
       if (opts.timeout) {
         const n = parseInt(opts.timeout, 10);
         if (!isNaN(n) && n > 0) roomTimeouts.set(room, n);
@@ -2840,8 +2878,10 @@ if (JITSI_MODE) {
     try {
       await xmpp.send(xml('presence', {to: `${roomJid}/${nick}`, type: 'unavailable'}));
       rooms.delete(room);
+      roomPresenter?.stop(room);
       lastActivity.delete(room);
       roomOccupants.delete(room);
+      roomModerators.delete(room);
       cancelAloneLeave(room);
       console.log('[xmpp] salido de', room);
       return true;

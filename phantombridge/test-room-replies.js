@@ -13,6 +13,7 @@ if (!mode) {
   process.exit(0);
 }
 const {EventEmitter} = require('node:events');
+const path = require('node:path');
 const {createCipheriv, createECDH, hkdfSync, randomBytes} = require('node:crypto');
 const {setTimeout: delay} = require('node:timers/promises');
 const {generateSecretKey, getPublicKey, getEventHash, finalizeEvent, nip19} = require('nostr-tools');
@@ -35,6 +36,10 @@ setup({
   xmpp: {password: 'env:TEST_XMPP_PASSWORD'},
   agents: {tester: getPublicKey(agentKey), other: getPublicKey(otherKey)},
   roomAgents: {'test-room-a': ['tester'], 'test-room-b': ['tester']},
+  roomPresenter: {
+    persona: 'tester', host: 'meet.example.invalid', chrome: path.resolve('chrome'),
+    pdftoppm: path.resolve('pdftoppm'), decks: {demo: path.resolve('demo.pdf')},
+  },
   routing: {permissions: {tester: ['other']}},
   nostr: {
     relay: 'ws://127.0.0.1:19999',
@@ -86,8 +91,15 @@ globalThis.WebSocket = class {
 
 const Module = require('node:module');
 const load = Module._load;
+const publications = [];
 Module._load = function (name, ...args) {
   if (name === '@xmpp/client') return {...xmppLib, client: () => xmpp};
+  if (name === './room-presenter.js') {
+    const {createRoomPresenter} = load.call(this, name, ...args);
+    return {createRoomPresenter: config => createRoomPresenter(config, {
+      publish: async job => { publications.push(job); job.ready(); },
+    })};
+  }
   return load.call(this, name, ...args);
 };
 const bridge = require('./bridge.js');
@@ -189,6 +201,22 @@ async function run() {
   assert.deepEqual(sent.map(stanza => [stanza.attrs.type, stanza.attrs.to.split('@')[0], stanza.getChildText('body')]).sort(),
     [['groupchat', rooms[0], '[tester] Answer A'], ['groupchat', rooms[1], '[tester] Answer B']]);
   assert.equal(socketFrames.length, subs.length + 2, 'Inter-agent routing must not run');
+
+  const prompt = 'Tester, show the presentation demo';
+  const from = rooms[0] + conference + '/human';
+  const muc = 'http://jabber.org/protocol/muc#user';
+  xmpp.emit('stanza', xml('presence', {from}, xml('x', {xmlns: muc}, xml('item', {role: 'participant'}))));
+  xmpp.emit('stanza', xml('message', {type: 'groupchat', from}, xml('body', {}, prompt)));
+  xmpp.emit('stanza', xml('presence', {from}, xml('x', {xmlns: muc}, xml('item', {role: 'moderator'}))));
+  xmpp.emit('stanza', xml('message', {type: 'groupchat', from},
+    xml('body', {}, prompt), xml('delay', {xmlns: 'urn:xmpp:delay'})));
+  xmpp.emit('stanza', xml('message', {type: 'chat', from}, xml('body', {}, prompt)));
+  assert.equal(publications.length, 0);
+  xmpp.emit('stanza', xml('message', {type: 'groupchat', from}, xml('body', {}, prompt)));
+  await until(() => sent.length === 3);
+  assert.equal(publications.length, 1);
+  assert.equal(publications[0].room, rooms[0]);
+  assert.equal(sent[2].getChildText('body'), '[PhantomMeet] Presentación iniciada: demo');
 }
 
 run().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });
