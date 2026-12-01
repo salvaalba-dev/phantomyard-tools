@@ -173,7 +173,8 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
       return Promise.resolve({stopped: true});
     }
     const source = SOURCE_COMMAND.exec(text.trim());
-    const naturalWeb = source ? null : NATURAL_WEB_COMMAND.exec(text.trim());
+    // Jitsi can put an auto-linked URL and its punctuation on separate lines.
+    const naturalWeb = source ? null : NATURAL_WEB_COMMAND.exec(text.trim().replace(/\s+([?!])$/, '$1'));
     const sourceRequest = source ?? naturalWeb;
     const match = sourceRequest ?? COMMAND.exec(text.trim());
     if (!match) return null;
