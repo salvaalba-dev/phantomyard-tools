@@ -1,5 +1,25 @@
 # PhantomMeet
 
+### Uploading a file to a presenter catalog
+
+An operator can upload an approved local PDF, MP4, or WebM without a shell
+account on the meeting server when the organization enables the presenter
+upload service. Obtain the organization's HTTPS endpoint and a credential
+scoped to the target persona and department. Supply the credential to the
+client through `PHANTOMMEET_UPLOAD_TOKEN` from your local secret store.
+
+```bash
+phantommeet upload-media --endpoint https://meet.example.org/presenter-upload \
+  --room meeting-123 --persona example --type pdf --alias agenda agenda.pdf
+phantommeet upload-media --endpoint https://meet.example.org/presenter-upload \
+  --room meeting-123 --persona example --type video --alias intro intro.mp4
+```
+
+Use the room name from the verified meeting order. Once registered, the
+file is available to authorized rooms for that persona under the usual
+moderator commands. Registration does not overwrite existing aliases.
+Existing clients can still use the meeting commands without an upload grant.
+
 **Agnostic meeting capabilities layer for PhantomOrg-provisioned personas.**
 
 PhantomMeet gives AI personas of any PhantomOrg-provisioned organization

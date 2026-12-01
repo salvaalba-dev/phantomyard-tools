@@ -150,6 +150,45 @@ On a dedicated bridge, the existing room enrollment and moderator checks
 apply. Give a file its own alias if it must remain available alongside a
 new version.
 
+#### Optional HTTPS uploads from PhantomMeet
+
+Run `node presenter-upload.js BRIDGE_CONFIG UPLOAD_POLICY` as a separate
+service for a shared bridge. It listens only on loopback. Put it behind the
+organization's HTTPS reverse proxy. Forward only
+`POST /presenter-upload/v1/catalog/...` to this service, removing the
+`/presenter-upload` prefix. Forward the authorization and content length
+headers, set a 100 MiB request limit and a bounded request timeout, and
+exclude the authorization header from logs. Keep the bridge admin API off
+this route.
+
+The policy contains the loopback port and explicit grants. Each grant uses
+the lowercase hexadecimal SHA-256 digest of a different high-entropy
+base64url bearer credential generated from at least 32 random bytes.
+Distribute the plaintext only through a secret store and remove a grant and
+restart the upload service to revoke it.
+
+```json
+{
+  "port": 18090,
+  "grants": [{
+    "sha256": "<credential SHA-256 digest>",
+    "persona": "example",
+    "department": "secretariat"
+  }]
+}
+```
+
+Run the uploader as the catalog owner, with write access only to the
+granted catalog directories and its private temporary storage. Give it
+read access to the presenter configuration, the upload policy, and what
+the existing read-only room order lookup needs. A deployment can provide
+a JSON projection containing only `roomPresenter` instead of the full
+bridge configuration, provided it tracks the effective live policy.
+Protect the catalog and service configuration from upload operators. The
+service accepts an upload only when the grant, presenter department, and
+verified room order agree. The room is the authorization context for
+registration. Playback follows the persona's existing catalog policy.
+
 #### Shared bridge
 
 On a shared bridge, put the `decks` and `videos` under `personas`. Each
