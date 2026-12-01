@@ -146,6 +146,7 @@ async function main() {
     first: {departments: ['dept-a'], videos: {demo: file}},
   }}), /\.mp4 or \.webm/);
   await checkManagedCatalog(sharedConfig);
+  console.log('Presenter and managed catalog checks passed');
 }
 
 main().catch(error => {

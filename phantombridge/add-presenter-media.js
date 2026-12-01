@@ -4,7 +4,6 @@
 const {constants} = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {pipeline} = require('node:stream/promises');
 const {parseArgs} = require('node:util');
 const {presenterPolicies} = require('./room-presenter');
 const {entryName, trustedDirectory, mediaType, MAX_PDF_BYTES, MAX_VIDEO_BYTES} = require('./presenter-catalog');
@@ -40,8 +39,14 @@ async function addMedia(config, persona, kind, id, source) {
     const pending = path.join(temporary, name);
     const output = await fs.open(pending, 'wx', 0o600);
     try {
-      await pipeline(input.createReadStream({start: 0, end: info.size - 1, autoClose: false}),
-        output.createWriteStream({autoClose: false}));
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      let copied = 0;
+      while (copied < info.size) {
+        const {bytesRead} = await input.read(buffer, 0, Math.min(buffer.length, info.size - copied), copied);
+        if (!bytesRead) throw new Error('Source changed while being copied');
+        await output.writeFile(buffer.subarray(0, bytesRead));
+        copied += bytesRead;
+      }
       const last = await input.stat();
       if ((await output.stat()).size !== info.size ||
           last.size !== info.size || last.mtimeMs !== info.mtimeMs || last.ctimeMs !== info.ctimeMs) {
