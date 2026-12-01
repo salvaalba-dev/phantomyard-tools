@@ -46,6 +46,15 @@ diff --git a/src/cli/ask.ts b/src/cli/ask.ts
      stream: {
        type: "boolean",
        description:
+@@ -322,7 +344,7 @@
+   },
+   async run({ args }) {
+     let prompt = String(args.prompt ?? "");
+-    if (prompt === "-") {
++    if (args["presentation-planner"] || prompt === "-") {
+       try {
+         prompt = await readAllStdin();
+       } catch (e) {
 @@ -335,8 +357,9 @@
        prompt,
        persona: args.persona ? String(args.persona) : undefined,

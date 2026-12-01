@@ -7,7 +7,7 @@ const {parsePresentationPlan, MAX_TEXT} = require('./presenter-conversation');
 
 function interpret(binary, persona, text) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ['ask', '-', '--presentation-planner', '--persona', persona], {
+    const child = spawn(binary, ['ask', 'stdin', '--presentation-planner', '--persona', persona], {
       stdio: ['pipe', 'pipe', 'ignore'], signal: AbortSignal.timeout(50000), killSignal: 'SIGKILL',
     });
     let output = '';
