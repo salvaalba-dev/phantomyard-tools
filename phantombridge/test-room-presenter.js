@@ -15,14 +15,14 @@ async function checkConversationPresenter() {
   const socket = path.resolve('planner.sock');
   let allowed = true;
   let calls = 0;
-  let plan = {action: 'drive', target: 'Workshop agenda.pdf'};
+  let plan = {action: 'drive', target: 'Workshop agenda.pdf', fileId: 'ResolvedFile123'};
   const controller = createConversationPresenter({first: {socket, moderatorDelegatesDrive: true}},
     new Set(['first', 'second']), async (target, text) => {
       assert.equal(target, socket);
       assert.match(text, /workshop|example\.com/i);
       return plan;
     });
-  const options = {perform: async (name, action, authorize) => {
+  const options = {driveScope: async () => 'dept-a', perform: async (name, action, authorize) => {
     calls++;
     assert.equal(name, 'first');
     assert.ok(authorize());
@@ -30,9 +30,10 @@ async function checkConversationPresenter() {
   }};
   assert.equal(controller.start('show the workshop agenda', () => allowed, options), null);
   const driveRequest = 'First, please show Workshop agenda.pdf';
-  assert.deepEqual(await controller.start(driveRequest, () => allowed, options), plan);
+  assert.deepEqual(await controller.start(driveRequest, () => allowed, options), {...plan, department: 'dept-a'});
   const webOnly = createConversationPresenter({first: {socket}}, new Set(['first']), async () => plan);
   assert.deepEqual(await webOnly.start(driveRequest, () => allowed, options), {denied: true});
+  await new Promise(resolve => setImmediate(resolve));
   allowed = false;
   assert.deepEqual(await controller.start('First, show the workshop agenda', () => allowed, options), {pass: true});
   allowed = true;
@@ -56,7 +57,7 @@ async function checkMeetingCatalog() {
     let received = '';
     for await (const chunk of req) received += chunk;
     requests++;
-    assert.equal(received, req.url === '/by-name' ? 'Workshop agenda.pdf' : reference);
+    assert.equal(received, reference);
     res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': pdf.length}).end(pdf);
   });
   try {
@@ -81,7 +82,10 @@ async function checkMeetingCatalog() {
     assert.deepEqual(await presenter.start('room-a', command), {id: 'agenda'});
     assert.deepEqual(await fs.readFile(published[0].file), pdf);
     await new Promise(resolve => setImmediate(resolve));
-    const planned = await presenter.applyPlan('room-a', 'example', {action: 'drive', target: 'Workshop agenda.pdf'}, () => true);
+    assert.deepEqual(await presenter.applyPlan('room-a', 'example',
+      {action: 'drive', target: 'Workshop agenda.pdf'}, () => true), {denied: true});
+    const planned = await presenter.applyPlan('room-a', 'example',
+      {action: 'drive', fileId: reference, department: 'dept-a'}, () => true);
     assert.match(planned.id, /^drive-/);
     assert.deepEqual(await fs.readFile(published.at(-1).file), pdf);
     assert.deepEqual(await presenter.start('room-b', 'Example, show the presentation agenda'), {missing: true});

@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const path = require('node:path');
+const {driveId} = require('./presenter-drive');
 
 const MAX_TEXT = 2400;
 const MAX_REPLY = 4096;
@@ -20,10 +21,10 @@ function parsePresentationPlan(text) {
   return null;
 }
 
-function plannerRequest(socketPath, text) {
+function plannerRequest(socketPath, text, department) {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({text});
-    const signal = AbortSignal.timeout(60000);
+    const body = JSON.stringify({text, department});
+    const signal = AbortSignal.timeout(75000);
     const request = http.request({socketPath, method: 'POST', path: '/', signal,
       headers: {'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}}, async res => {
       try {
@@ -37,7 +38,14 @@ function plannerRequest(socketPath, text) {
           content += chunk;
           if (Buffer.byteLength(content) > MAX_REPLY) throw new Error('Presentation interpretation too large');
         }
-        resolve(parsePresentationPlan(content));
+        const reply = JSON.parse(content);
+        const plan = parsePresentationPlan(JSON.stringify(reply?.plan));
+        if (plan?.action !== 'drive') return resolve(plan);
+        const reference = reply.fileId;
+        if (reference !== null && (typeof reference !== 'string' || driveId(reference) !== reference)) {
+          throw new Error('Invalid resolved Drive reference');
+        }
+        resolve({...plan, fileId: reference});
       } catch (error) { reject(error); }
     });
     request.once('error', reject);
@@ -59,7 +67,7 @@ function createConversationPresenter(settings, personaNames, interpret = planner
     policies.set(persona, policy);
   }
   const pending = new Set();
-  function start(text, canPresent, {dedicated, perform}) {
+  function start(text, canPresent, {dedicated, perform, driveScope}) {
     const addressed = /^@?([a-z0-9_-]{1,48})\s*(?:[:,]\s*|\s+)/i.exec(text);
     const named = addressed?.[1].toLowerCase();
     const persona = personaNames.has(named) ? named : dedicated;
@@ -70,7 +78,9 @@ function createConversationPresenter(settings, personaNames, interpret = planner
     pending.add(persona);
     return (async () => {
       try {
-        const plan = await interpret(policy.socket, text);
+        const department = policy.moderatorDelegatesDrive === true ? await driveScope(persona) : undefined;
+        if (!canPresent(persona)) return {denied: true};
+        const plan = await interpret(policy.socket, text, department);
         if (!canPresent(persona)) return {denied: true};
         if (!plan || plan.action === 'none') return {pass: true};
         if (plan.target) {
@@ -79,10 +89,12 @@ function createConversationPresenter(settings, personaNames, interpret = planner
             return {pass: true};
           }
         }
-        if (plan.action === 'drive' && policy.moderatorDelegatesDrive !== true) {
-          return {denied: true};
+        if (plan.action === 'drive') {
+          if (!department) return {denied: true};
+          if (!plan.fileId) return {driveMissing: true};
         }
-        return await perform(persona, plan, () => canPresent(persona));
+        return await perform(persona, plan.action === 'drive' ? {...plan, department} : plan,
+          () => canPresent(persona));
       } catch {
         return {failed: true};
       } finally {

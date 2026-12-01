@@ -208,9 +208,10 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
       if (reference) return play(room, policy, {id: 'web', web: true, reference, sourceRequest: true}, authorize);
     }
     if (plan.action === 'drive' && policy.sockets?.size) {
-      const reference = plan.target.startsWith('https://') ? driveId(plan.target) : null;
-      return play(room, policy, {id: 'drive-' + randomBytes(6).toString('hex'), drive: true,
-        reference: reference ?? plan.target.trim(), byName: !reference, sourceRequest: true}, authorize);
+      if (plan.fileId && driveId(plan.fileId) === plan.fileId) {
+        return play(room, policy, {id: 'drive-' + randomBytes(6).toString('hex'), drive: true,
+          reference: plan.fileId, expectedDepartment: plan.department, sourceRequest: true}, authorize);
+      }
     }
     if ((plan.action === 'pdf' || plan.action === 'video') && ID.test(plan.target)) {
       return play(room, policy, {id: plan.target, video: plan.action === 'video'}, authorize)
@@ -219,7 +220,7 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
     return Promise.resolve({denied: true});
   }
 
-  function play(room, policy, {id, video, web, reference, drive, byName, sourceRequest}, canPresent) {
+  function play(room, policy, {id, video, web, reference, drive, expectedDepartment, sourceRequest}, canPresent) {
     const kind = video ? 'video' : 'pdf';
     let file = (video ? policy.videos : policy.decks).get(id);
     if (!sourceRequest && !meetingCatalogDirectory) {
@@ -249,10 +250,9 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
         }
         if (drive) {
           const socket = policy.sockets.get(department);
-          if (!socket) return ready({denied: true});
-          file = await copyDrive({root: meetingCatalogDirectory, department, room, id, socket, reference, byName,
+          if (!socket || (expectedDepartment && department !== expectedDepartment)) return ready({denied: true});
+          file = await copyDrive({root: meetingCatalogDirectory, department, room, id, socket, reference,
             signal: controller.signal, authorize: () => canPresent(policy.name, shared)});
-          if (!file) return ready({driveMissing: true});
         } else if (!sourceRequest && meetingCatalogDirectory) {
           const directory = meetingDirectory(meetingCatalogDirectory, department, room);
           file = managedFile(directory, kind, id) ?? file;
@@ -289,7 +289,14 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
     return Promise.resolve({stopped: true});
   }
 
-  return {start, stop, applyPlan, shared, personas: new Set(policies.keys())};
+  async function driveDepartment(room, persona) {
+    const policy = policies.get(persona);
+    if (!policy?.sockets?.size || (config.room && config.room !== room)) return undefined;
+    const department = await presenterDepartment(config, room, AbortSignal.timeout(6000), lookup);
+    return policy.departments.has(department) && policy.sockets.has(department) ? department : undefined;
+  }
+
+  return {start, stop, applyPlan, driveDepartment, shared, personas: new Set(policies.keys())};
 }
 
 async function publishAsWorker(worker, {signal, ready, ...job}) {
