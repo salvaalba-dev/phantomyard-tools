@@ -53,6 +53,7 @@ async function main() {
 
     const meetingCatalogDirectory = path.join(tmp, 'meetings');
     await fs.mkdir(meetingCatalogDirectory, {mode: 0o750});
+    if (process.platform === 'linux') await fs.chmod(meetingCatalogDirectory, 0o2750);
     roomPresenter.meetingCatalogDirectory = meetingCatalogDirectory;
     roomPresenter.personas.example.departments = ['secretariat'];
     const roomA = 'secretariat-test/example';
@@ -69,6 +70,9 @@ async function main() {
     }
     assert.equal(await upload(roomA + '/pdf/agenda', pdf), 201);
     assert.deepEqual(await fs.readFile(path.join(first, 'agenda.pdf')), pdf);
+    if (process.platform === 'linux') {
+      assert.equal((await fs.stat(first)).mode & 0o2777, 0o2750);
+    }
     assert.equal(await manage(roomB + '/pdf/agenda/copy/secretariat-test', 'POST', token), 201);
     assert.deepEqual(await fs.readFile(path.join(second, 'agenda.pdf')), pdf);
     assert.equal(await manage(roomB + '/pdf/unrelated/copy/another-room', 'POST', token), 404);
