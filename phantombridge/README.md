@@ -240,13 +240,44 @@ original stays in Drive. A Google Docs, Sheets or Slides file is exported
 as PDF. A PDF is copied as-is.
 
 Enable `"web": true` on the presenter to share public HTTPS pages as a
-desktop track. The web browser uses a disposable profile and a separate
+desktop track. From the group chat, a moderator can write
+`Example, ¿me muestras la web de example.com?`. In a dedicated bridge
+the name is optional. Shared bridges require the name to select the
+persona. A bare website name is interpreted as HTTPS. The web browser
+uses a disposable profile and a separate
 HTTPS proxy that rejects private and local addresses and pins its
 connection to the validated IPv4 address. Keep the Chromium sandbox
 enabled. Web frames are transient and live sharing stops at two minutes
 or on the moderator's stop command. Web sharing does not save a
 catalog entry. Add a PDF, MP4 or WebM through the scoped upload service
 to retain a copy.
+
+If a public website resolves to the bridge host, run the web egress
+gateway on a separate machine with ordinary public network access and
+no privileged access to the bridge host or its management services.
+Use a private listener, TLS, and a random 32–128 character URL-safe
+shared token. The gateway re-resolves each requested public hostname,
+rejects private and local addresses, and opens only port 443. The
+bridge never connects directly to its own address.
+
+```json
+{
+  "web": true,
+  "webEgress": {
+    "url": "https://gateway.example.org:8443",
+    "tokenFile": "/run/credentials/web-egress-token",
+    "caFile": "/etc/bridge/egress-ca.pem"
+  }
+}
+```
+
+`caFile` is optional with standard public TLS roots. The token and
+optional CA file must be readable by the presentation worker. On the
+gateway, run `node presenter-web.js /etc/bridge/web-egress.json`
+as an unprivileged user. The gateway configuration sets `bind` to a
+private interface address, `port` to its HTTPS port, `blockedHost`
+to the Jitsi hostname, and `tokenFile`, `certFile`, and `keyFile`
+to paths readable by the gateway process.
 
 #### Shared bridge
 

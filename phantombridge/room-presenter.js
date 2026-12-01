@@ -10,7 +10,7 @@ const {pipeline} = require('node:stream/promises');
 const {promisify} = require('node:util');
 const {ID, ROOM, DEPARTMENT, MAX_PDF_BYTES, MAX_VIDEO_BYTES, managedFile, mediaType, meetingDirectory} = require('./presenter-catalog');
 const {driveId, copyDriveDocument} = require('./presenter-drive');
-const {publicWebUrl, openWebPresentation} = require('./presenter-web');
+const {publicWebUrl, openWebPresentation, webEgressSettings} = require('./presenter-web');
 
 const run = promisify(execFile);
 const MAX_PAGES = 20;
@@ -19,6 +19,7 @@ const MAX_VIDEO_SECONDS = 300;
 const PERSONA = /^[a-z0-9_-]{1,48}$/i;
 const COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:(?:por favor,?\s*)?(?:muestra(?:nos)?|comparte|reproduce)(?:\s+(?:la|el))?\s+|(?:show|share|play)\s+(?:the\s+)?)(presentaci[oó]n|presentation|v[ií]deo)\s+([a-z0-9-]+)[.!]?$/i;
 const SOURCE_COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:por favor,?\s*)?(?:mu[eé]stra(?:me|nos)?|comparte|abre|show|share|open)\s+(?:(?:la|el|the)\s+)?(?:(?:documento de\s+)?(drive)|(web|p[aá]gina))\s+(\S+)(?:\s+(?:como|as)\s+([a-z0-9-]+))?$/i;
+const NATURAL_WEB_COMMAND = /^(?:([a-z0-9_-]{1,48})\s*,\s*)?¿?\s*(?:por favor,?\s*)?(?:me gustar[ií]a qu\s*e(?:\s*(?:me|nos)\s+|\s+)|(?:me |nos )?(?:puedes\s+)?)?(?:mu[eé]str(?:a(?:me|nos|s)?|es?|ar)|compart(?:es?|as|ir)|abr(?:es?|as|ir))\s+(?:la\s+)?(?:web|p[aá]gina(?:\s+web)?)\s+(?:de\s+)?([^\s?!]+(?:\?[^\s?!]+)?)[?!]?$/iu;
 const STOP_COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:deja de compartir|stop sharing)[.!]?$/i;
 const SYSTEM_ENV = {PATH: '/usr/bin:/bin', LANG: 'C.UTF-8'};
 
@@ -147,6 +148,8 @@ function presenterPolicies(config) {
 function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDrive = copyDriveDocument} = {}) {
   const {shared, policies} = presenterPolicies(config);
   const {videoFrameScale = 1, meetingCatalogDirectory} = config;
+  if (config.webEgress && !config.web) throw new Error('Web egress requires web presentations');
+  const webEgress = config.webEgress && webEgressSettings(config.webEgress);
   const worker = config.worker;
   if (Object.hasOwn(config, 'worker') && (!absolute(worker?.setpriv) ||
       ![worker.uid, worker.gid].every(id => Number.isInteger(id) && id > 0 && id < 4294967295))) {
@@ -170,24 +173,29 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
       return Promise.resolve({stopped: true});
     }
     const source = SOURCE_COMMAND.exec(text.trim());
-    const match = source ?? COMMAND.exec(text.trim());
+    const naturalWeb = source ? null : NATURAL_WEB_COMMAND.exec(text.trim());
+    const sourceRequest = source ?? naturalWeb;
+    const match = sourceRequest ?? COMMAND.exec(text.trim());
     if (!match) return null;
-    const policy = policies.get(match[1].toLowerCase());
+    const name = match[1] ?? (!shared && naturalWeb ? config.persona : undefined);
+    const policy = name && policies.get(name.toLowerCase());
     if (!policy) return null;
     const drive = source?.[2];
-    const web = source?.[3];
-    const video = !source && /^v[ií]deo$/i.test(match[2]);
-    const id = source ? source[5]?.toLowerCase() ?? (drive ? 'drive-' + randomBytes(6).toString('hex') : 'web')
+    const web = source?.[3] || naturalWeb;
+    const video = !sourceRequest && /^v[ií]deo$/i.test(match[2]);
+    const id = sourceRequest ? source?.[5]?.toLowerCase() ?? (drive ? 'drive-' + randomBytes(6).toString('hex') : 'web')
       : match[3].toLowerCase();
     const kind = video ? 'video' : 'pdf';
-    const reference = drive ? driveId(source[4]) : web ? publicWebUrl(source[4]) : null;
-    if (source && (!canPresent(policy.name, shared) || !reference || !ID.test(id) ||
-        (drive && !policy.sockets?.size) || (web && (!config.web || source[5])))) {
+    const webTarget = source?.[4] ?? naturalWeb?.[2];
+    const reference = drive ? driveId(source[4]) : web
+      ? publicWebUrl(/^[a-z0-9.-]+(?:[/?#]|$)/i.test(webTarget) ? 'https://' + webTarget : webTarget) : null;
+    if (sourceRequest && (!canPresent(policy.name, shared) || !reference || !ID.test(id) ||
+        (drive && !policy.sockets?.size) || (web && (!config.web || source?.[5])))) {
       return Promise.resolve({denied: true});
     }
     if (!ID.test(id) || !canPresent(policy.name, shared)) return null;
     let file = (video ? policy.videos : policy.decks).get(id);
-    if (!source && !meetingCatalogDirectory) {
+    if (!sourceRequest && !meetingCatalogDirectory) {
       file ??= managedFile(policy.directory, kind, id);
       if (!file) return null;
     }
@@ -217,7 +225,7 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
           if (!socket) return ready({denied: true});
           file = await copyDrive({root: meetingCatalogDirectory, department, room, id, socket, reference,
             signal: controller.signal, authorize: () => canPresent(policy.name, shared)});
-        } else if (!source && meetingCatalogDirectory) {
+        } else if (!sourceRequest && meetingCatalogDirectory) {
           const directory = meetingDirectory(meetingCatalogDirectory, department, room);
           file = managedFile(directory, kind, id) ?? file;
         }
@@ -226,12 +234,13 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
         await emit({
           host: config.host, chrome: config.chrome, pdftoppm: config.pdftoppm,
           room, persona: policy.name, file, video, videoFrameScale, webUrl: web ? reference : undefined,
+          webEgress: web ? webEgress : undefined,
           privateCatalog: Boolean(meetingCatalogDirectory), signal: controller.signal,
           ready: () => ready(video ? {id, video} : web ? {id, web: true} : {id}),
         });
       } catch (error) {
         if (!controller.signal.aborted) {
-          console.error('[presenter]', source || meetingCatalogDirectory ? 'Unable to start presentation' : error.message);
+          console.error('[presenter]', sourceRequest || meetingCatalogDirectory ? 'Unable to start presentation' : error.message);
         }
       } finally {
         active = undefined;
@@ -273,7 +282,7 @@ async function publishAsWorker(worker, {signal, ready, ...job}) {
   }
 }
 
-async function publishPresentation({host, room, persona, file, video, videoFrameScale, webUrl, pdftoppm, chrome, signal, ready}) {
+async function publishPresentation({host, room, persona, file, video, videoFrameScale, webUrl, webEgress, pdftoppm, chrome, signal, ready}) {
   if (process.platform !== 'linux' || process.getuid() === 0) {
     throw new Error('Presentation requires unprivileged Linux Chromium');
   }
@@ -305,7 +314,7 @@ async function publishPresentation({host, room, persona, file, video, videoFrame
   try {
     let slides = [];
     if (webUrl) {
-      web = await openWebPresentation({chrome, profile: path.join(dir, 'web'), env, host, url: webUrl, signal});
+      web = await openWebPresentation({chrome, profile: path.join(dir, 'web'), env, host, url: webUrl, signal, webEgress});
     } else if (!video) {
       await run(pdftoppm, ['-png', '-scale-to', '1280', '-f', '1', '-l', String(MAX_PAGES + 1),
         file, path.join(dir, 'slide')], {env, signal, timeout: 12000});
