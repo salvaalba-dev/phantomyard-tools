@@ -10,6 +10,32 @@ const {addMedia} = require('./add-presenter-media');
 const {driveId} = require('./presenter-drive');
 const {webDestination, publicWebUrl, webEgressSettings} = require('./presenter-web');
 const {createConversationPresenter, parsePresentationPlan} = require('./presenter-conversation');
+const {organizerVerifier, organizerMac} = require('./organizer-session');
+
+async function checkOrganizerSession() {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'organizer-session-'));
+  try {
+    const keyFile = path.join(tmp, 'key');
+    const key = 'a'.repeat(64);
+    await fs.writeFile(keyFile, key);
+    const verify = organizerVerifier({keyFile});
+    const now = 1800000000;
+    const exp = now + 60;
+    const room = 'test-room';
+    const endpoint = room + '@conference.example.test/endpoint';
+    const jid = 'session@meet.example.test/connection';
+    const identity = 'b'.repeat(64);
+    const proof = {identity, exp: String(exp), mac: organizerMac(key, endpoint, jid, identity, exp)};
+    assert.deepEqual(verify(room, endpoint, jid, proof, now), {identity, expires: exp});
+    assert.equal(verify(room, endpoint, jid, undefined, now), null);
+    assert.equal(verify(room, endpoint, 'different@meet.example.test/connection', proof, now), null);
+    assert.equal(verify(room, endpoint + '-taken', jid, proof, now), null);
+    assert.equal(verify('elsewhere', 'elsewhere@conference.example.test/endpoint', jid, proof, now), null);
+    assert.equal(verify(room, endpoint, jid, proof, exp), null);
+  } finally {
+    await fs.rm(tmp, {recursive: true, force: true});
+  }
+}
 
 async function checkConversationPresenter() {
   const socket = path.resolve('planner.sock');
@@ -190,6 +216,7 @@ async function checkManagedCatalog(config) {
 }
 
 async function main() {
+  await checkOrganizerSession();
   await checkConversationPresenter();
   await checkMeetingCatalog();
   const file = path.resolve('demo.pdf');
