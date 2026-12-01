@@ -33,6 +33,9 @@ versioned: the `config.json.bak` files contain secrets).
 - **Agent DMs** (NIP-17 gift-wrap to the bridge): `join [room]`,
   `leave [room]`, `[room] text` (injects the message into the room),
   `recordings`.
+- A room join waits for the authenticated XMPP session and is complete
+  when the conference returns MUC self-presence. A disconnect during
+  the join allows one retry after reconnection.
 - **Private Jitsi messages with bridged personas are disabled.** Persona
   messages in Jitsi use the group chat, which is visible to room occupants.
 - **Jitsi → Nostr room relay is untrusted by design.** Room-attendee text is
