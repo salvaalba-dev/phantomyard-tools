@@ -57,6 +57,10 @@ async function checkMeetingCatalog() {
     assert.deepEqual(await presenter.start('room-a', 'Example, ¿me muestras la web de example.com/a?x=1?'),
       {id: 'web', web: true});
     assert.equal(published.at(-1).webUrl, 'https://example.com/a?x=1');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await presenter.start('room-a', 'Example, ¿me muestras la web de\nexample.com\n?'),
+      {id: 'web', web: true});
+    assert.equal(published.at(-1).webUrl, 'https://example.com/');
     assert.deepEqual(await presenter.start('room-a', 'Example, ¿me muestras la web de example.com?', () => false),
       {denied: true});
     assert.deepEqual(await presenter.start('room-a', 'Example, abre la web http://example.com/'), {denied: true});
