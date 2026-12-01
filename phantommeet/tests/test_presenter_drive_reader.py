@@ -73,11 +73,11 @@ def test_drive_name_requires_a_unique_item_in_scope(drive):
     title = nodes[ITEM]["name"]
     twin = "DuplicateFile123"
     nodes[twin] = dict(nodes[ITEM], id=twin, parents=[OTHER])
-    assert service.pdf_by_name(title) == PDF
+    assert service.resolve_name(title) == ITEM
     nodes[twin]["parents"] = [ROOT]
     with pytest.raises(ValueError, match="Ambiguous"):
-        service.pdf_by_name(title)
-    assert len(downloads) == 1
+        service.resolve_name(title)
+    assert downloads == []
 
 
 def test_drive_exports_google_documents_and_copies_pdfs(drive):

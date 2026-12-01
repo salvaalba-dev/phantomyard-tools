@@ -29,25 +29,19 @@ function driveId(value) {
   }
 }
 
-async function copyDriveDocument({root, department, room, id, socket, reference, byName, signal, authorize}) {
+async function copyDriveDocument({root, department, room, id, socket, reference, signal, authorize}) {
   const {copyMedia} = require('./add-presenter-media');
-  if (byName ? !reference || reference.length > 200 : !DRIVE_ID.test(reference)) {
-    throw new Error('Invalid Drive document');
-  }
+  if (!DRIVE_ID.test(reference)) throw new Error('Invalid Drive document');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
   const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'phantommeet-drive-'));
   try {
     const temp = path.join(staging, 'document.pdf');
     const response = await new Promise((resolve, reject) => {
-      const request = http.request({socketPath: socket, path: byName ? '/by-name' : '/', method: 'POST', signal: deadline,
+      const request = http.request({socketPath: socket, path: '/', method: 'POST', signal: deadline,
         headers: {'Content-Type': 'text/plain', 'Content-Length': Buffer.byteLength(reference)}}, resolve);
       request.once('error', reject);
       request.end(reference);
     });
-    if (byName && response.statusCode === 404) {
-      response.destroy();
-      return null;
-    }
     if (response.statusCode !== 200 || response.headers['content-type'] !== 'application/pdf') {
       response.destroy();
       throw new Error('Drive document unavailable');
