@@ -2,7 +2,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -37,18 +37,47 @@ def drive():
         ITEM: item(ITEM, "application/vnd.google-apps.document", ROOT),
     }
     downloads = []
+    title = "Organizer's agenda.pdf"
+    nodes[ITEM]["name"] = title
 
     def fetch(request, timeout):
         assert request.get_method() == "GET"
         assert request.get_header("Authorization") == "Bearer synthetic"
         url = urlsplit(request.full_url)
         assert url.hostname == "www.googleapis.com"
+        if url.path == "/drive/v3/files":
+            assert parse_qs(url.query)["q"] == [
+                "trashed = false and name = 'Organizer\\'s agenda.pdf'"
+            ]
+            return io.BytesIO(
+                json.dumps(
+                    {
+                        "files": [
+                            {"id": key}
+                            for key, value in nodes.items()
+                            if value.get("name") == title
+                        ]
+                    }
+                ).encode()
+            )
         if url.path.endswith("/export") or "alt=media" in url.query:
             downloads.append(url)
             return io.BytesIO(PDF)
         return io.BytesIO(json.dumps(nodes[url.path.split("/")[-1]]).encode())
 
     return reader.DriveReader("synthetic", [ROOT], fetch), nodes, downloads
+
+
+def test_drive_name_requires_a_unique_item_in_scope(drive):
+    service, nodes, downloads = drive
+    title = nodes[ITEM]["name"]
+    twin = "DuplicateFile123"
+    nodes[twin] = dict(nodes[ITEM], id=twin, parents=[OTHER])
+    assert service.pdf_by_name(title) == PDF
+    nodes[twin]["parents"] = [ROOT]
+    with pytest.raises(ValueError, match="Ambiguous"):
+        service.pdf_by_name(title)
+    assert len(downloads) == 1
 
 
 def test_drive_exports_google_documents_and_copies_pdfs(drive):
