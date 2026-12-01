@@ -93,6 +93,47 @@ PDF pages, and stops automatically. Each bridge runs one share at a time.
 Use the optional `room` field for a single-room trial. The recorder and
 recording delivery continue to use their existing configuration.
 
+#### Shared bridge
+
+On a shared bridge, set `personas` instead of `persona` and `decks`. Each
+entry must be a persona known to the bridge. Its allowed departments and
+PDF catalog are matched independently.
+
+```json
+{
+  "roomPresenter": {
+    "host": "meet.example.com",
+    "chrome": "/usr/bin/google-chrome",
+    "pdftoppm": "/usr/bin/pdftoppm",
+    "orderLookup": ["/usr/bin/python3", "/opt/meeting-orders/lookup.py"],
+    "personas": {
+      "example-a": {
+        "departments": ["department-a"],
+        "decks": {"demo": "/srv/meeting-presentations/department-a/demo.pdf"}
+      },
+      "example-b": {
+        "departments": ["department-b"],
+        "decks": {"demo": "/srv/meeting-presentations/department-b/demo.pdf"}
+      }
+    },
+    "worker": {"setpriv": "/usr/bin/setpriv", "uid": 1001, "gid": 1001}
+  }
+}
+```
+
+The read-only lookup receives `room:<name>` and must verify the live order
+for that exact room before printing its department as its only output.
+The lookup must reject missing, ambiguous or invalid orders. A live
+moderator can request the persona's PDF when the verified department
+appears in that persona's policy. Shared presentation policy has no
+effect on message routing or reply identities.
+
+A root-run shared bridge requires the `worker` block. Use a dedicated,
+unprivileged Unix account for the media worker and give it read access to
+the approved PDF files. The helper is started with cleared supplementary
+groups, no new privileges, and a fresh environment. Keep the application,
+lookup, PDF catalog and their parent directories administrator-managed.
+
 ### Automatic meeting room enrollment
 
 Use a dedicated bridge for each enrolled persona. Configure a root-owned
