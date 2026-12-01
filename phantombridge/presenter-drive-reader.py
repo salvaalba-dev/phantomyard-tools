@@ -29,6 +29,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class OutsideScope(ValueError):
+    pass
+
+
 class DriveReader:
     def __init__(self, token, roots, open_url=None, *, excluded=()):
         self.token = token
@@ -39,9 +43,12 @@ class DriveReader:
     def read(self, file_id, parameters, limit, suffix=""):
         if not DRIVE_ID.fullmatch(file_id):
             raise ValueError("Invalid Drive ID")
+        return self.request(DRIVE_API + file_id + suffix, parameters, limit)
+
+    def request(self, url, parameters, limit):
         query = urllib.parse.urlencode(parameters)
         request = urllib.request.Request(
-            DRIVE_API + file_id + suffix + "?" + query,
+            url + "?" + query,
             headers={"Authorization": "Bearer " + self.token},
         )
         with self.open_url(request, timeout=12) as response:
@@ -55,7 +62,7 @@ class DriveReader:
             self.read(
                 file_id,
                 {
-                    "fields": "id,mimeType,parents,trashed,version,capabilities(canDownload)",
+                    "fields": "id,name,mimeType,parents,trashed,version,capabilities(canDownload)",
                     "supportsAllDrives": "true",
                 },
                 65536,
@@ -82,11 +89,45 @@ class DriveReader:
             if not isinstance(parents, list) or len(parents) != 1:
                 break
             file_id = parents[0]
-        raise ValueError("Drive item is outside the approved folders")
+        raise OutsideScope("Drive item is outside the approved folders")
 
-    def pdf(self, file_id):
+    def pdf_by_name(self, name):
+        escaped = name.replace("\\", "\\\\").replace("'", "\\'")
+        parameters = {
+            "q": f"trashed = false and name = '{escaped}'",
+            "fields": "nextPageToken,incompleteSearch,files(id)",
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+            "pageSize": 20,
+        }
+        found = None
+        for _ in range(3):
+            page = json.loads(self.request(DRIVE_API.rstrip("/"), parameters, 65536))
+            if page.get("incompleteSearch"):
+                raise ValueError("Incomplete Drive search")
+            for candidate in page["files"]:
+                file_id = candidate["id"]
+                try:
+                    scope = self.scope_snapshot(file_id)
+                except OutsideScope:
+                    continue
+                if scope[0].get("name") != name:
+                    continue
+                if found is not None and found != file_id:
+                    raise ValueError("Ambiguous Drive name")
+                found = file_id
+            if not page.get("nextPageToken"):
+                if found is None:
+                    raise ValueError("Drive document unavailable")
+                return self.pdf(found, name=name)
+            parameters["pageToken"] = page["nextPageToken"]
+        raise ValueError("Too many Drive name matches")
+
+    def pdf(self, file_id, *, name=None):
         scope = self.scope_snapshot(file_id)
         document = scope[0]
+        if name is not None and document.get("name") != name:
+            raise ValueError("Drive document changed before download")
         if document.get("capabilities", {}).get("canDownload") is not True:
             raise ValueError("Drive download forbidden")
         mime_type = document.get("mimeType")
@@ -116,15 +157,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if self.path != "/" or not 10 <= size <= 150:
+            if self.path not in {"/", "/by-name"} or not 1 <= size <= 800:
                 raise ValueError("Invalid request")
-            file_id = self.rfile.read(size).decode("ascii")
-            if not DRIVE_ID.fullmatch(file_id):
+            target = self.rfile.read(size).decode("utf-8")
+            by_name = self.path == "/by-name"
+            if by_name and (
+                not target.strip()
+                or len(target) > 200
+                or any(ord(char) < 32 or ord(char) == 127 for char in target)
+            ):
+                raise ValueError("Invalid request")
+            if not by_name and not DRIVE_ID.fullmatch(target):
                 raise ValueError("Invalid request")
             credentials = self.server.workspace._get_creds([DRIVE_SCOPE])
-            data = DriveReader(
+            reader = DriveReader(
                 credentials.token, self.server.roots, excluded=self.server.excluded
-            ).pdf(file_id)
+            )
+            data = reader.pdf_by_name(target) if by_name else reader.pdf(target)
         except Exception:  # noqa: BLE001 - keep Workspace errors and file IDs private
             self.send_response(404)
             self.end_headers()

@@ -31,6 +31,7 @@ const nip44 = require('nostr-tools/nip44');
 const {makeAuthEvent} = require('nostr-tools/nip42');
 const {loadOrgRouting} = require('./org-routing.js');
 const {createRoomPresenter} = require('./room-presenter.js');
+const {createConversationPresenter} = require('./presenter-conversation.js');
 
 const CONFIG_PATH = process.argv[2] || (process.env.PHANTOMBRIDGE_CONFIG || './config.json');
 
@@ -55,6 +56,8 @@ const MODE = (CONFIG.mode || 'jitsi').toLowerCase();
 const JITSI_MODE = MODE === 'jitsi' || MODE === 'both';
 const NOSTR_MODE = MODE === 'nostr' || MODE === 'both';
 const roomPresenter = JITSI_MODE && CONFIG.roomPresenter ? createRoomPresenter(CONFIG.roomPresenter) : null;
+const conversationPresenter = roomPresenter && CONFIG.roomPresenter.conversation
+  ? createConversationPresenter(CONFIG.roomPresenter.conversation, roomPresenter.personas) : null;
 
 // ---------------------------------------------------------------------------
 // Per-side pause (kill-switch) — runtime, via HTTP POST /pause
@@ -2740,7 +2743,10 @@ if (JITSI_MODE) {
         if (roomPresenter && roomJid === room + ROOM_SUFFIX) {
           const moderators = roomModerators.get(room);
           const item = mucUser?.getChild('item');
-          if (!stanza.attrs.type && item?.attrs.role === 'moderator') moderators?.add(nick);
+          if (!stanza.attrs.type && item?.attrs.role === 'moderator' && moderators) {
+            const jid = item.attrs.jid?.split('/')[0];
+            if (!moderators.has(nick) || moderators.get(nick).jid !== jid) moderators.set(nick, {jid});
+          }
           else if (stanza.attrs.type === 'unavailable' || item) moderators?.delete(nick);
         }
         const occ = roomOccupants.get(room) || new Set();
@@ -2772,9 +2778,20 @@ if (JITSI_MODE) {
             roomModerators.get(room)?.has(nick) && !PAUSED.jitsi && !PAUSED.nostr &&
             agentByName.has(persona) && agentCanOperateRoom(persona, room) &&
             (shared || (roomRelayByRoom.has(room) && roomAgents.get(room)?.includes(persona)));
-          const started = roomPresenter.start(room, text, canPresent);
+          const moderator = roomModerators.get(room)?.get(nick);
+          const conversation = conversationPresenter?.start(text, persona =>
+            moderator && roomModerators.get(room)?.get(nick) === moderator && canPresent(persona, roomPresenter.shared), {
+            dedicated: roomPresenter.shared ? undefined : CONFIG.roomPresenter.persona,
+            requester: () => moderator?.jid,
+            perform: (persona, plan, authorize) => roomPresenter.applyPlan(room, persona, plan, authorize),
+          });
+          const started = conversation || roomPresenter.start(room, text, canPresent);
           if (started) {
             void started.then(result => {
+              if (result.pass && rooms.get(room) === roomInfo && !PAUSED.jitsi && !PAUSED.nostr) {
+                handleRoomMessage(room, nick, text);
+                return;
+              }
               const notice = result.web ? 'Página web en pantalla.'
                 : result.id ? (result.video ? 'Vídeo iniciado: ' : 'Presentación iniciada: ') + result.id
                 : result.busy ? 'Ya hay una presentación en curso.'
@@ -2782,6 +2799,7 @@ if (JITSI_MODE) {
                 : result.stopped ? 'Se ha dejado de compartir.'
                 : result.idle ? 'No hay una presentación activa para esta persona.'
                 : result.missing ? 'El archivo no está en el catálogo de esta reunión.'
+                : result.driveMissing ? 'No encontré un documento autorizado con ese nombre exacto. Indica el nombre completo.'
                 : 'No se pudo iniciar la presentación.';
               if (!PAUSED.jitsi && !PAUSED.nostr && rooms.get(room) === roomInfo) {
                 return sendToRoomFn(room, '[PhantomMeet] ' + notice, {logBody: false});
@@ -2917,7 +2935,7 @@ if (JITSI_MODE) {
           if (session !== xmppSession || xmpp.status !== 'online') throw new Error('XMPP disconnected');
           if (PAUSED.jitsi) throw new Error('jitsi paused');
           roomOccupants.set(room, new Set());
-          if (roomPresenter) roomModerators.set(room, new Set());
+          if (roomPresenter) roomModerators.set(room, new Map());
           await confirmRoomPresence(room, roomJid, nick, displayName, opts.password);
           if (session !== xmppSession || xmpp.status !== 'online') throw new Error('XMPP disconnected');
           if (PAUSED.jitsi) {

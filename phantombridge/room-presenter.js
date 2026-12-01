@@ -23,6 +23,10 @@ const NATURAL_WEB_COMMAND = /^(?:([a-z0-9_-]{1,48})\s*,\s*)?¿?\s*(?:por favor,?
 const STOP_COMMAND = /^([a-z0-9_-]{1,48})(?:\s*,\s*|\s+)(?:deja de compartir|stop sharing)[.!]?$/i;
 const SYSTEM_ENV = {PATH: '/usr/bin:/bin', LANG: 'C.UTF-8'};
 
+function websiteReference(target) {
+  return publicWebUrl(/^[a-z0-9.-]+(?:[/?#]|$)/i.test(target) ? 'https://' + target : target);
+}
+
 function absolute(value) {
   return typeof value === 'string' && path.isAbsolute(value);
 }
@@ -167,10 +171,7 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
     if (stopRequest) {
       const policy = policies.get(stopRequest[1].toLowerCase());
       if (!policy) return null;
-      if (!canPresent(policy.name, shared)) return Promise.resolve({denied: true});
-      if (active?.room !== room || active.persona !== policy.name) return Promise.resolve({idle: true});
-      stop(room);
-      return Promise.resolve({stopped: true});
+      return stopFor(room, policy, canPresent);
     }
     const source = SOURCE_COMMAND.exec(text.trim());
     // Jitsi can put an auto-linked URL and its punctuation on separate lines.
@@ -186,15 +187,40 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
     const video = !sourceRequest && /^v[ií]deo$/i.test(match[2]);
     const id = sourceRequest ? source?.[5]?.toLowerCase() ?? (drive ? 'drive-' + randomBytes(6).toString('hex') : 'web')
       : match[3].toLowerCase();
-    const kind = video ? 'video' : 'pdf';
     const webTarget = source?.[4] ?? naturalWeb?.[2];
-    const reference = drive ? driveId(source[4]) : web
-      ? publicWebUrl(/^[a-z0-9.-]+(?:[/?#]|$)/i.test(webTarget) ? 'https://' + webTarget : webTarget) : null;
+    const reference = drive ? driveId(source[4]) : web ? websiteReference(webTarget) : null;
     if (sourceRequest && (!canPresent(policy.name, shared) || !reference || !ID.test(id) ||
         (drive && !policy.sockets?.size) || (web && (!config.web || source?.[5])))) {
       return Promise.resolve({denied: true});
     }
     if (!ID.test(id) || !canPresent(policy.name, shared)) return null;
+    return play(room, policy, {id, video, web, reference, drive, sourceRequest}, canPresent);
+  }
+
+  function applyPlan(room, persona, plan, authorize) {
+    const policy = policies.get(persona);
+    if (!policy || !ROOM.test(room) || (config.room && config.room !== room) || !authorize()) {
+      return Promise.resolve({denied: true});
+    }
+    if (plan.action === 'stop') return stopFor(room, policy, authorize);
+    if (plan.action === 'web' && config.web) {
+      const reference = websiteReference(plan.target);
+      if (reference) return play(room, policy, {id: 'web', web: true, reference, sourceRequest: true}, authorize);
+    }
+    if (plan.action === 'drive' && policy.sockets?.size) {
+      const reference = plan.target.startsWith('https://') ? driveId(plan.target) : null;
+      return play(room, policy, {id: 'drive-' + randomBytes(6).toString('hex'), drive: true,
+        reference: reference ?? plan.target.trim(), byName: !reference, sourceRequest: true}, authorize);
+    }
+    if ((plan.action === 'pdf' || plan.action === 'video') && ID.test(plan.target)) {
+      return play(room, policy, {id: plan.target, video: plan.action === 'video'}, authorize)
+        ?? Promise.resolve({missing: true});
+    }
+    return Promise.resolve({denied: true});
+  }
+
+  function play(room, policy, {id, video, web, reference, drive, byName, sourceRequest}, canPresent) {
+    const kind = video ? 'video' : 'pdf';
     let file = (video ? policy.videos : policy.decks).get(id);
     if (!sourceRequest && !meetingCatalogDirectory) {
       file ??= managedFile(policy.directory, kind, id);
@@ -224,8 +250,9 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
         if (drive) {
           const socket = policy.sockets.get(department);
           if (!socket) return ready({denied: true});
-          file = await copyDrive({root: meetingCatalogDirectory, department, room, id, socket, reference,
+          file = await copyDrive({root: meetingCatalogDirectory, department, room, id, socket, reference, byName,
             signal: controller.signal, authorize: () => canPresent(policy.name, shared)});
+          if (!file) return ready({driveMissing: true});
         } else if (!sourceRequest && meetingCatalogDirectory) {
           const directory = meetingDirectory(meetingCatalogDirectory, department, room);
           file = managedFile(directory, kind, id) ?? file;
@@ -255,7 +282,14 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
     if (active && (!room || active.room === room)) active.controller.abort();
   }
 
-  return {start, stop};
+  function stopFor(room, policy, canPresent) {
+    if (!canPresent(policy.name, shared)) return Promise.resolve({denied: true});
+    if (active?.room !== room || active.persona !== policy.name) return Promise.resolve({idle: true});
+    stop(room);
+    return Promise.resolve({stopped: true});
+  }
+
+  return {start, stop, applyPlan, shared, personas: new Set(policies.keys())};
 }
 
 async function publishAsWorker(worker, {signal, ready, ...job}) {
