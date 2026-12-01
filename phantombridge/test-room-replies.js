@@ -48,9 +48,11 @@ const xmppLib = require('@xmpp/client');
 const xml = xmppLib.xml;
 const xmpp = new EventEmitter();
 const sent = [];
+const presences = [];
 
 xmpp.send = async (stanza) => {
   if (stanza.is('message')) sent.push(stanza);
+  if (stanza.is('presence') && !stanza.attrs.type) presences.push(stanza);
   if (stanza.is('iq')) {
     xmpp.emit('stanza', xml('iq', {type: 'result', id: stanza.attrs.id, from: 'focus.test'},
       xml('conference', {xmlns: 'http://jitsi.org/protocol/focus', ready: 'true'})));
@@ -139,7 +141,12 @@ async function run() {
   const publicKeys = [keyA, keyB].map(getPublicKey);
   const unconfigured = await bridge._joinRoomForTest('room-without-reply-identity');
   assert.deepEqual(unconfigured, {ok: false, error: 'room has no configured reply identity'});
-  for (const room of rooms) assert.equal((await bridge._joinRoomForTest(room)).ok, true);
+  assert.equal((await bridge._joinRoomForTest(rooms[0], {nick: 'tester', displayName: 'Test Persona'})).ok, true);
+  assert.equal((await bridge._joinRoomForTest(rooms[1], {nick: 'other'})).ok, true);
+  assert.deepEqual(presences.map(stanza => [
+    stanza.attrs.to.split('/').at(-1),
+    stanza.getChild('nick', 'http://jabber.org/protocol/nick')?.getText(),
+  ]), [['tester', 'Test Persona'], ['other', 'other']]);
   bridge._subscribeIncomingForTest();
   const subs = socketFrames.slice();
   await until(() => subs.length === 3 && subs.every(socket => socket.frames.some(frame => frame[0] === 'REQ')));

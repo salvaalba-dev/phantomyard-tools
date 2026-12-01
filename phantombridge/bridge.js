@@ -2641,7 +2641,7 @@ if (JITSI_MODE) {
     console.log('[xmpp] online as', address.toString());
     const prev = [...rooms.entries()];
     rooms.clear();
-    for (const [room, info] of prev) await joinRoom(room, {nick: info.nick});
+    for (const [room, {nick, displayName}] of prev) await joinRoom(room, {nick, displayName});
     for (const room of CONFIG.startRooms || []) await joinRoom(room);
   });
 
@@ -2797,6 +2797,7 @@ if (JITSI_MODE) {
     if (rooms.has(room)) { console.log('[xmpp] already in room', room); return {ok: true, already: true}; }
     const roomJid = room + ROOM_SUFFIX;
     const nick = opts.nick || NICK;
+    const displayName = opts.displayName || nick;
     console.log('[xmpp] joining', roomJid, 'as', nick);
     let allocError = null;
     pendingRoomJoins++;
@@ -2810,8 +2811,10 @@ if (JITSI_MODE) {
       }
       const muc = xml('x', {xmlns: 'http://jabber.org/protocol/muc'});
       if (opts.password) muc.append(xml('password', {}, opts.password));
-      await xmpp.send(xml('presence', {to: `${roomJid}/${nick}`}, muc));
-      rooms.set(room, {joinedAt: Date.now(), nick});
+      // Jitsi displays the presence nickname, independently of the MUC address.
+      await xmpp.send(xml('presence', {to: `${roomJid}/${nick}`}, muc,
+        xml('nick', {xmlns: 'http://jabber.org/protocol/nick'}, displayName)));
+      rooms.set(room, {joinedAt: Date.now(), nick, displayName});
       lastActivity.set(room, Date.now());
       roomOccupants.set(room, new Set());
       if (opts.timeout) {
@@ -3013,6 +3016,8 @@ async function persistRoomTimeout(room, timeout) {
     const opts = {nick: null, password: null, timeout: null};
     for (const f of content.matchAll(/--(nick|password|timeout)\s+(\S+)/gi)) opts[f[1].toLowerCase()] = f[2];
     if (isJoin) {
+      // Use the authenticated actor's name, independent of the requested MUC nick.
+      opts.displayName = senderName.charAt(0).toUpperCase() + senderName.slice(1);
       await joinRoom(roomName, opts);
       const ok = rooms.has(roomName);
       // L-01: only persist the timeout after a successful activation, so a
