@@ -85,3 +85,15 @@ def test_drive_rechecks_scope_after_download(drive):
     service.open_url = move_during_export
     with pytest.raises(ValueError, match="outside"):
         service.pdf(ITEM)
+
+
+def test_drive_exclusions_also_deny_descendants(drive):
+    service, nodes, downloads = drive
+    nodes[OTHER]["parents"] = [ROOT]
+    nodes[ITEM]["parents"] = [OTHER]
+    restricted = reader.DriveReader(
+        "synthetic", [ROOT], service.open_url, excluded=[OTHER]
+    )
+    with pytest.raises(ValueError, match="outside"):
+        restricted.pdf(ITEM)
+    assert downloads == []

@@ -228,7 +228,8 @@ Set `driveSockets` on a persona's presenter policy to a map of department
 IDs to filesystem socket paths. For each enabled persona and department,
 run `presenter-drive-reader.py --workspace /path/to/workspace.py
 --root APPROVED_DRIVE_FOLDER_ID` as that persona, with the same Workspace
-credential source. Repeat `--root` for additional approved folders.
+credential source. Repeat `--root` for additional approved folders and
+`--exclude` for explicitly excluded files or subtrees.
 Use a systemd socket with `ListenStream=/run/example-drive.sock`,
 `SocketMode=0660`, a trusted `SocketGroup` restricted to the bridge, and
 `Accept=no`. Use the same base name for the socket and service. The
