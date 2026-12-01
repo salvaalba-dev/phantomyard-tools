@@ -32,6 +32,7 @@ const {makeAuthEvent} = require('nostr-tools/nip42');
 const {loadOrgRouting} = require('./org-routing.js');
 const {createRoomPresenter} = require('./room-presenter.js');
 const {createConversationPresenter} = require('./presenter-conversation.js');
+const {NS: ORGANIZER_NS, organizerVerifier} = require('./organizer-session.js');
 
 const CONFIG_PATH = process.argv[2] || (process.env.PHANTOMBRIDGE_CONFIG || './config.json');
 
@@ -58,6 +59,8 @@ const NOSTR_MODE = MODE === 'nostr' || MODE === 'both';
 const roomPresenter = JITSI_MODE && CONFIG.roomPresenter ? createRoomPresenter(CONFIG.roomPresenter) : null;
 const conversationPresenter = roomPresenter && CONFIG.roomPresenter.conversation
   ? createConversationPresenter(CONFIG.roomPresenter.conversation, roomPresenter.personas) : null;
+const verifyOrganizer = roomPresenter && CONFIG.roomPresenter.organizerIdentity
+  ? organizerVerifier(CONFIG.roomPresenter.organizerIdentity) : null;
 
 // ---------------------------------------------------------------------------
 // Per-side pause (kill-switch) — runtime, via HTTP POST /pause
@@ -2744,7 +2747,14 @@ if (JITSI_MODE) {
           const moderators = roomModerators.get(room);
           const item = mucUser?.getChild('item');
           if (!stanza.attrs.type && item?.attrs.role === 'moderator' && moderators) {
-            if (!moderators.has(nick)) moderators.set(nick, {});
+            const previous = moderators.get(nick);
+            const organizer = verifyOrganizer?.(room, from, item.attrs.jid,
+              stanza.getChild('organizer', ORGANIZER_NS)?.attrs);
+            if (!previous || previous.jid !== item.attrs.jid ||
+                previous.organizer?.identity !== organizer?.identity ||
+                previous.organizer?.expires !== organizer?.expires) {
+              moderators.set(nick, {jid: item.attrs.jid, organizer});
+            }
           }
           else if (stanza.attrs.type === 'unavailable' || item) moderators?.delete(nick);
         }
@@ -2773,13 +2783,13 @@ if (JITSI_MODE) {
         if (nick.toLowerCase() === (roomInfo ? roomInfo.nick : NICK).toLowerCase()) return;
         if (roomPresenter && roomJid === room + ROOM_SUFFIX && !stanza.getChild('delay', 'urn:xmpp:delay') &&
             !stanza.getChild('x', 'jabber:x:delay')) {
+          const moderator = roomModerators.get(room)?.get(nick);
           const canPresent = (persona, shared) => roomInfo && rooms.get(room) === roomInfo &&
-            roomModerators.get(room)?.has(nick) && !PAUSED.jitsi && !PAUSED.nostr &&
+            moderator && roomModerators.get(room)?.get(nick) === moderator &&
+            (!verifyOrganizer || moderator.organizer?.expires > Date.now() / 1000) && !PAUSED.jitsi && !PAUSED.nostr &&
             agentByName.has(persona) && agentCanOperateRoom(persona, room) &&
             (shared || (roomRelayByRoom.has(room) && roomAgents.get(room)?.includes(persona)));
-          const moderator = roomModerators.get(room)?.get(nick);
-          const conversation = conversationPresenter?.start(text, persona =>
-            moderator && roomModerators.get(room)?.get(nick) === moderator && canPresent(persona, roomPresenter.shared), {
+          const conversation = conversationPresenter?.start(text, persona => canPresent(persona, roomPresenter.shared), {
             dedicated: roomPresenter.shared ? undefined : CONFIG.roomPresenter.persona,
             room,
             driveScope: persona => roomPresenter.driveDepartment(room, persona),

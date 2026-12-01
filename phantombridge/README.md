@@ -320,6 +320,43 @@ the copy, and the bridge checks the moderator again before playback.
 Other messages follow the existing relay path. Deploy the updated reader
 alongside the bridge for name searches.
 
+##### Verified organizer session
+
+An organizer link can reuse the verified Telegram or Nostr identity
+that requested the meeting. Enable `roomPresenter.organizerIdentity`
+with `{"keyFile":"/run/credentials/organizer-attestation-key"}` in a
+deployment where Prosody has been configured to stamp organizer presence.
+Presentation requests in this mode require both the Jitsi moderator
+role and a current attestation bound to that exact room, occupant,
+and XMPP session. Guest names and self-asserted participant metadata
+provide no authority. The proof is invalidated on leave or role loss.
+
+Configure Jitsi's standard token authentication and room verification
+on the designated test host first. Install
+`phantommeet/prosody/mod_phantommeet_organizer.lua` in the Prosody plugin
+path and load it on the conference MUC. Set
+`phantommeet_organizer_issuer` to the dedicated JWT issuer and
+`phantommeet_organizer_key_file` to a separate 256-bit hex HMAC key
+shared only with the bridge. Keep the JWT signing key in the issuer
+and Jitsi's token validator.
+The bridge must receive MUC presence with the real JID exposed to it.
+The organizer bridge option is disabled by default.
+
+The existing verified-channel integration calls
+`python3 -m phantommeet.organizer_link --org /etc/phantom/org.yaml
+--host meet.example.org --issuer phantom-meet --key-file /run/credentials/jitsi-signing-key`
+with an authenticated JSON envelope on stdin. The fields are `room`,
+`organizer` (the PhantomOrg human ID recorded in the verified order),
+`sender_channel`, and `sender_id`. The caller must independently verify
+the exact order and obtain the sender envelope from its trusted runtime.
+Do not expose the issuer as an agent tool or accept speaker fields from
+chat text. Send the returned short-lived link only to that verified
+human over the originating channel. Keep it out of group invitations,
+logs, browser referrers, and request access logs. The organizer opens it
+at meeting time, and guests use the ordinary link. Provision and test
+the verified-channel issuer and Prosody integration before enabling this
+option in a shared bridge.
+
 #### Shared bridge
 
 On a shared bridge, put the `decks` and `videos` under `personas`. Each
