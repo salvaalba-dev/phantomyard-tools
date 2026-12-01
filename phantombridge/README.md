@@ -312,6 +312,7 @@ Only a current moderator can start or stop a presentation. Drive
 delegation is off by default. Enable it only when the meeting organizer
 controls room admission and delegation of moderator privileges. Use
 the persona's existing verified room scope and approved Drive socket.
+An optional `driveRooms` list limits delegation to specific enrolled rooms.
 Jitsi moderation delegates the action in that room, without a second
 presenter account list. Name searches require one exact match within
 approved folders. The Drive reader verifies scope again before creating
