@@ -20,7 +20,7 @@ const PERSONA = /^[a-z0-9_-]{1,48}$/i;
 const COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:(?:por favor,?\s*)?(?:muestra(?:nos)?|comparte|reproduce)(?:\s+(?:la|el))?\s+|(?:show|share|play)\s+(?:the\s+)?)(presentaci[oó]n|presentation|v[ií]deo)\s+([a-z0-9-]+)[.!]?$/i;
 const SOURCE_COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:por favor,?\s*)?(?:mu[eé]stra(?:me|nos)?|comparte|abre|show|share|open)\s+(?:(?:la|el|the)\s+)?(?:(?:documento de\s+)?(drive)|(web|p[aá]gina))\s+(\S+)(?:\s+(?:como|as)\s+([a-z0-9-]+))?$/i;
 const NATURAL_WEB_COMMAND = /^(?:([a-z0-9_-]{1,48})\s*,\s*)?¿?\s*(?:por favor,?\s*)?(?:me gustar[ií]a qu\s*e(?:\s*(?:me|nos)\s+|\s+)|(?:me |nos )?(?:puedes\s+)?)?(?:mu[eé]str(?:a(?:me|nos|s)?|es?|ar)|compart(?:es?|as|ir)|abr(?:es?|as|ir))\s+(?:la\s+)?(?:web|p[aá]gina(?:\s+web)?)\s+(?:de\s+)?([^\s?!]+(?:\?[^\s?!]+)?)[?!]?$/iu;
-const STOP_COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:deja de compartir|stop sharing)[.!]?$/i;
+const STOP_COMMAND = /^([a-z0-9_-]{1,48})(?:\s*,\s*|\s+)(?:deja de compartir|stop sharing)[.!]?$/i;
 const SYSTEM_ENV = {PATH: '/usr/bin:/bin', LANG: 'C.UTF-8'};
 
 function absolute(value) {

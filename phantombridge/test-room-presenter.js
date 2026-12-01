@@ -166,7 +166,8 @@ async function main() {
   assert.deepEqual(await presenter.start('beta', 'Example, share the presentation demo.'), {busy: true});
   presenter.stop('beta');
   assert.equal(published[0].signal.aborted, false);
-  presenter.stop('alpha');
+  assert.deepEqual(await presenter.start('alpha', 'Example deja de compartir', () => false), {denied: true});
+  assert.deepEqual(await presenter.start('alpha', 'Example deja de compartir'), {stopped: true});
   assert.equal(published[0].signal.aborted, true);
 
   assert.equal(published.length, 1);
