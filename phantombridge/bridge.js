@@ -2742,16 +2742,18 @@ if (JITSI_MODE) {
         const room = roomJid.replace(ROOM_SUFFIX, '');
         const roomInfo = rooms.get(room);
         if (nick.toLowerCase() === (roomInfo ? roomInfo.nick : NICK).toLowerCase()) return;
-        if (roomPresenter && roomJid === room + ROOM_SUFFIX && roomModerators.get(room)?.has(nick) &&
-            !stanza.getChild('delay', 'urn:xmpp:delay') && !stanza.getChild('x', 'jabber:x:delay') &&
-            !PAUSED.jitsi && !PAUSED.nostr && roomRelayByRoom.has(room) &&
-            roomAgents.get(room)?.includes(CONFIG.roomPresenter.persona) &&
-            agentCanOperateRoom(CONFIG.roomPresenter.persona, room)) {
-          const started = roomPresenter.start(room, text);
+        if (roomPresenter && roomJid === room + ROOM_SUFFIX && !stanza.getChild('delay', 'urn:xmpp:delay') &&
+            !stanza.getChild('x', 'jabber:x:delay')) {
+          const canPresent = (persona, shared) => roomInfo && rooms.get(room) === roomInfo &&
+            roomModerators.get(room)?.has(nick) && !PAUSED.jitsi && !PAUSED.nostr &&
+            agentByName.has(persona) && agentCanOperateRoom(persona, room) &&
+            (shared || (roomRelayByRoom.has(room) && roomAgents.get(room)?.includes(persona)));
+          const started = roomPresenter.start(room, text, canPresent);
           if (started) {
             void started.then(result => {
               const notice = result.id ? 'Presentación iniciada: ' + result.id
                 : result.busy ? 'Ya hay una presentación en curso.'
+                : result.denied ? 'La presentación no está autorizada para esta sala.'
                 : 'No se pudo iniciar la presentación.';
               if (!PAUSED.jitsi && !PAUSED.nostr && rooms.get(room) === roomInfo) {
                 return sendToRoomFn(room, '[PhantomMeet] ' + notice);
