@@ -52,15 +52,14 @@ function createConversationPresenter(settings, personaNames, interpret = planner
   const policies = new Map();
   for (const [persona, policy] of Object.entries(settings)) {
     if (!personaNames.has(persona) || !path.isAbsolute(policy?.socket ?? '') ||
-        !Array.isArray(policy.driveRequesters ?? []) || !(policy.driveRequesters ?? []).every(
-          jid => typeof jid === 'string' && /^[a-z0-9_.-]+@[a-z0-9.-]+$/i.test(jid))) {
-      throw new Error('Conversational presenter requires a persona socket and valid Drive requester JIDs');
+        Object.keys(policy).some(key => !['socket', 'moderatorDelegatesDrive'].includes(key)) ||
+        (policy.moderatorDelegatesDrive !== undefined && typeof policy.moderatorDelegatesDrive !== 'boolean')) {
+      throw new Error('Invalid conversational presenter persona policy');
     }
-    policies.set(persona, {socket: policy.socket, driveRequesters: new Set((policy.driveRequesters ?? [])
-      .map(jid => jid.toLowerCase()))});
+    policies.set(persona, policy);
   }
   const pending = new Set();
-  function start(text, canPresent, {dedicated, requester, perform}) {
+  function start(text, canPresent, {dedicated, perform}) {
     const addressed = /^@?([a-z0-9_-]{1,48})\s*(?:[:,]\s*|\s+)/i.exec(text);
     const named = addressed?.[1].toLowerCase();
     const persona = personaNames.has(named) ? named : dedicated;
@@ -80,11 +79,10 @@ function createConversationPresenter(settings, personaNames, interpret = planner
             return {pass: true};
           }
         }
-        if (plan.action === 'drive' && !policy.driveRequesters.has(requester()?.toLowerCase())) {
+        if (plan.action === 'drive' && policy.moderatorDelegatesDrive !== true) {
           return {denied: true};
         }
-        return await perform(persona, plan, () => canPresent(persona) &&
-          (plan.action !== 'drive' || policy.driveRequesters.has(requester()?.toLowerCase())));
+        return await perform(persona, plan, () => canPresent(persona));
       } catch {
         return {failed: true};
       } finally {

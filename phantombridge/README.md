@@ -282,13 +282,14 @@ to paths readable by the gateway process.
 #### Conversational presenter
 
 Set `roomPresenter.conversation` to an object mapping persona names to
-their planner sockets and their allowed Drive requesters. For example:
+their planner sockets and whether the room moderator can delegate Drive
+presentation. For example:
 
 ```json
 {
   "example": {
     "socket": "/run/phantommeet-example-planner.sock",
-    "driveRequesters": ["organizer@auth.meet.example.org"]
+    "moderatorDelegatesDrive": true
   }
 }
 ```
@@ -302,14 +303,16 @@ turn without tools or history, and returns one typed presentation action.
 In a shared bridge the moderator names the intended persona. In a
 dedicated bridge the sole persona can be addressed implicitly.
 
-Only a current moderator can start or stop a presentation. Drive requests
-also require a matching bare JID from Jitsi's MUC presence. Populate
-`driveRequesters` with verified accounts on the authenticated domain.
-Missing or anonymous identities fail closed. Name searches require one
-exact match within approved folders. The Drive reader verifies scope
-again before creating the copy, and the bridge checks the requester
-again before playback. Other messages follow the room's existing relay
-path. Deploy the updated reader alongside the bridge for name searches.
+Only a current moderator can start or stop a presentation. Drive
+delegation is off by default. Enable it only when the meeting organizer
+controls room admission and delegation of moderator privileges. Use
+the persona's existing verified room scope and approved Drive socket.
+Jitsi moderation delegates the action in that room, without a second
+presenter account list. Name searches require one exact match within
+approved folders. The Drive reader verifies scope again before creating
+the copy, and the bridge checks the moderator again before playback.
+Other messages follow the existing relay path. Deploy the updated reader
+alongside the bridge for name searches.
 
 #### Shared bridge
 
