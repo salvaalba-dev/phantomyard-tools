@@ -189,6 +189,64 @@ service accepts an upload only when the grant, presenter department, and
 verified room order agree. The room is the authorization context for
 registration. Playback follows the persona's existing catalog policy.
 
+#### Meeting catalogs
+
+Set `meetingCatalogDirectory` to a canonical directory owned by the
+catalog writer. The presenter uses `<root>/<department>/<room>/` for new
+copies. Place this storage outside recording, Drive sync, ingestion, backup
+and snapshot paths if deletion must leave no retained copy. Permit read
+access to the presentation worker through the catalog group using a setgid
+root. Keep the parent paths outside the control of untrusted users.
+The uploader and bridge must use the same writer identity when they can
+both add documents. Existing persona catalogs stay on disk. In meeting
+catalog mode, manually linked legacy files are available only through the
+administrator-configured `decks` and `videos` maps.
+
+Shared bridges use their existing `orderLookup` and each persona's
+`departments`. A dedicated bridge sets `departments` and either
+`orderLookup` or `enrolledRoomsFile`. The latter requires one department
+and the canonical root-owned JSON file written by automatic room
+enrollment. The bridge still checks live moderator membership and persona
+access before publishing.
+
+The HTTPS catalog service works with either bridge layout in this mode.
+Route the existing upload path and the following two paths to the same
+loopback service. Exclude these catalog endpoints from request logging at
+the reverse proxy if catalog operation history must not be retained.
+
+- `POST /v1/catalog/<room>/<persona>/<kind>/<alias>/copy/<source-room>`
+  copies an entry from an existing room in the grant's department to a
+  room with a verified order. It retains the source copy.
+- `DELETE /v1/catalog/<room>/<persona>` and
+  `DELETE /v1/department-catalog/<department>/<persona>` remove the
+  corresponding folders in the granted department. Set `"canDelete": true`
+  only on a separate credential issued to an authorized human. Closed
+  rooms can be removed after their meeting orders expire. The service
+  creates no tombstones, archives or catalog operation history.
+
+Set `driveSockets` on a persona's presenter policy to a map of department
+IDs to filesystem socket paths. For each enabled persona and department,
+run `presenter-drive-reader.py --workspace /path/to/workspace.py
+--root APPROVED_DRIVE_FOLDER_ID` as that persona, with the same Workspace
+credential source. Repeat `--root` for additional approved folders.
+Use a systemd socket with `ListenStream=/run/example-drive.sock`,
+`SocketMode=0660`, a trusted `SocketGroup` restricted to the bridge, and
+`Accept=no`. Use the same base name for the socket and service. The
+reader validates folder membership, download rights and the Drive version
+before and after reading. It never gives Drive credentials to the bridge.
+It accepts a file ID or supported Google link in the room command. The
+original stays in Drive. A Google Docs, Sheets or Slides file is exported
+as PDF. A PDF is copied as-is.
+
+Enable `"web": true` on the presenter to share public HTTPS pages as a
+desktop track. The web browser uses a disposable profile and a separate
+HTTPS proxy that rejects private and local addresses and pins its
+connection to the validated IPv4 address. Keep the Chromium sandbox
+enabled. Web frames are transient and live sharing stops at two minutes
+or on the moderator's stop command. Web sharing does not save a
+catalog entry. Add a PDF, MP4 or WebM through the scoped upload service
+to retain a copy.
+
 #### Shared bridge
 
 On a shared bridge, put the `decks` and `videos` under `personas`. Each

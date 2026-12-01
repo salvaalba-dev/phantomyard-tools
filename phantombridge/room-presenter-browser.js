@@ -22,7 +22,7 @@ async function main() {
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, (frameWidth - width) / 2, (frameHeight - height) / 2, width, height);
   }
-  const media = config.video
+  const media = config.web ? await prepareWeb(canvas, draw) : config.video
     ? await prepareVideo(canvas, draw, config)
     : await prepareSlides(canvas, draw, config);
   JitsiMeetJS.init({disableAudioLevels: true});
@@ -51,6 +51,34 @@ async function main() {
     conference.join();
   });
   connection.connect({});
+}
+
+async function prepareWeb(canvas, draw) {
+  async function update() {
+    const response = await fetch('frame');
+    if (!response.ok) return false;
+    const frame = await createImageBitmap(await response.blob());
+    try { draw(frame, frame.width, frame.height); }
+    finally { frame.close(); }
+    return true;
+  }
+  let ready = false;
+  for (let tries = 0; tries < 12 && !ready; tries++) {
+    ready = await update();
+    if (!ready) await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  if (!ready) throw new Error('Unable to render web page');
+  return {
+    streams: [{stream: canvas.captureStream(10), mediaType: 'video', videoType: 'desktop'}],
+    start() {
+      async function refresh() {
+        const valid = await update().catch(() => false);
+        if (!valid) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+        setTimeout(refresh, 500);
+      }
+      void refresh();
+    },
+  };
 }
 
 async function prepareSlides(canvas, draw, {slides, slideMs}) {

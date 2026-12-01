@@ -2775,9 +2775,13 @@ if (JITSI_MODE) {
           const started = roomPresenter.start(room, text, canPresent);
           if (started) {
             void started.then(result => {
-              const notice = result.id ? (result.video ? 'Vídeo iniciado: ' : 'Presentación iniciada: ') + result.id
+              const notice = result.web ? 'Página web en pantalla.'
+                : result.id ? (result.video ? 'Vídeo iniciado: ' : 'Presentación iniciada: ') + result.id
                 : result.busy ? 'Ya hay una presentación en curso.'
                 : result.denied ? 'La presentación no está autorizada para esta sala.'
+                : result.stopped ? 'Se ha dejado de compartir.'
+                : result.idle ? 'No hay una presentación activa para esta persona.'
+                : result.missing ? 'El archivo no está en el catálogo de esta reunión.'
                 : 'No se pudo iniciar la presentación.';
               if (!PAUSED.jitsi && !PAUSED.nostr && rooms.get(room) === roomInfo) {
                 return sendToRoomFn(room, '[PhantomMeet] ' + notice);

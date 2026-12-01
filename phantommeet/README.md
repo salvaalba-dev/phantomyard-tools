@@ -15,10 +15,21 @@ phantommeet upload-media --endpoint https://meet.example.org/presenter-upload \
   --room meeting-123 --persona example --type video --alias intro intro.mp4
 ```
 
-Use the room name from the verified meeting order. Once registered, the
-file is available to authorized rooms for that persona under the usual
-moderator commands. Registration does not overwrite existing aliases.
-Existing clients can still use the meeting commands without an upload grant.
+Use the room name from the verified meeting order. With meeting catalogs
+enabled, the copy is available in that meeting when a moderator asks the
+persona to show it. Registration does not overwrite existing aliases.
+
+A moderator can also enter `Example, show Drive <file link> as agenda` to
+share a PDF or export a Google document to the meeting catalog, or
+`Example, open web https://example.com/` to share a public page live.
+`Example, stop sharing` ends the current presentation.
+
+Catalog copies remain available until a human with a deletion grant removes
+them. Use `copy-media --from-room ROOM --room ROOM --type pdf --alias NAME`
+to reuse a copy within the same department. Use `delete-catalog --room ROOM
+--yes` for one meeting or `delete-catalog --all-in-department DEPARTMENT --yes`
+for the department. All three commands take `--endpoint` and `--persona`.
+Recording, transcription and document ingestion do not handle these copies.
 
 **Agnostic meeting capabilities layer for PhantomOrg-provisioned personas.**
 

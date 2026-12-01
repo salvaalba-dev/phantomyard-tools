@@ -2,10 +2,64 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {createRoomPresenter} = require('./room-presenter');
 const {addMedia} = require('./add-presenter-media');
+const {driveId} = require('./presenter-drive');
+const {publicAddress, publicWebUrl} = require('./presenter-web');
+
+async function checkMeetingCatalog() {
+  const tmp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'meeting-catalog-test-'));
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\presenter-' + path.basename(tmp) : path.join(tmp, 'drive.sock');
+  const reference = 'ValidDocumentID123';
+  const pdf = Buffer.from('%PDF-1.7\n');
+  let requests = 0;
+  const drive = http.createServer(async (req, res) => {
+    let received = '';
+    for await (const chunk of req) received += chunk;
+    requests++;
+    assert.equal(received, reference);
+    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': pdf.length}).end(pdf);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      drive.once('error', reject);
+      drive.listen(socket, resolve);
+    });
+    const published = [];
+    const presenter = createRoomPresenter({
+      persona: 'example', host: 'meet.example.invalid', chrome: process.execPath, pdftoppm: process.execPath,
+      orderLookup: [process.execPath], meetingCatalogDirectory: tmp, departments: ['dept-a'],
+      driveSockets: {'dept-a': socket}, web: true,
+    }, {
+      lookup: async (_argv, room) => room === 'outside' ? 'dept-b' : 'dept-a',
+      async publish(job) { published.push(job); job.ready(); },
+    });
+    const command = 'Example, muéstrame el documento de Drive https://drive.google.com/file/d/' + reference + '/view como agenda';
+    assert.equal(driveId('https://drive.google.com.evil.example/file/d/' + reference + '/view'), null);
+    assert.deepEqual(await presenter.start('room-a', command, () => false), {denied: true});
+    assert.deepEqual(await presenter.start('outside', command), {denied: true});
+    assert.equal(requests, 0);
+    assert.deepEqual(await presenter.start('room-a', command), {id: 'agenda'});
+    assert.deepEqual(await fs.readFile(published[0].file), pdf);
+    assert.deepEqual(await presenter.start('room-b', 'Example, show the presentation agenda'), {missing: true});
+    assert.deepEqual(await presenter.start('room-a', 'Example, show the presentation agenda'), {id: 'agenda'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await presenter.start('room-a', 'Example, abre la web https://example.com/'), {id: 'web', web: true});
+    assert.equal(published.at(-1).webUrl, 'https://example.com/');
+    assert.deepEqual(await presenter.start('room-a', 'Example, abre la web https://localhost/'), {denied: true});
+    assert.equal(publicWebUrl('https://example.com:8443/'), null);
+    assert.equal(publicWebUrl('https://alice:secret@example.com/'), null);
+    assert.equal(await publicAddress('example.com', async () => ['93.184.215.14']), '93.184.215.14');
+    await assert.rejects(publicAddress('example.com', async () => ['93.184.215.14', '127.0.0.1']));
+    await assert.rejects(publicAddress('example.com', async () => ['93.184.215.14'], new Set(['93.184.215.14'])));
+  } finally {
+    await new Promise(resolve => drive.close(resolve));
+    await fs.rm(tmp, {recursive: true, force: true});
+  }
+}
 
 async function checkManagedCatalog(config) {
   const temp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'presenter-catalog-'));
@@ -57,6 +111,7 @@ async function checkManagedCatalog(config) {
 }
 
 async function main() {
+  await checkMeetingCatalog();
   const file = path.resolve('demo.pdf');
   const published = [];
   const presenter = createRoomPresenter({
