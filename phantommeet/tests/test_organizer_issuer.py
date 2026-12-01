@@ -3,6 +3,7 @@ import time
 from urllib.parse import urlsplit
 
 import pytest
+
 from phantommeet.organizer_issuer import proof_link
 
 

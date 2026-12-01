@@ -5,6 +5,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+
 from phantommeet.organizer_link import organizer_link
 
 ORG = {
