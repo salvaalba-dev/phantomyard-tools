@@ -7,7 +7,7 @@ import os
 import re
 import socket
 import struct
-import subprocess
+import subprocess  # nosec B404
 import time
 from pathlib import Path
 
@@ -19,8 +19,9 @@ from .organizer_link import ROOM, organizer_link
 def listener_pid(account):
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,62}", account):
         raise ValueError("Invalid issuer account")
+    # Both the executable and the queried unit are fixed. The account is validated above.
     return int(
-        subprocess.check_output(
+        subprocess.check_output(  # nosec B603
             [
                 "/usr/bin/systemctl",
                 "--user",
