@@ -90,17 +90,36 @@ by the bridge, with no persona tool execution or change of trust for room
 chat. The request names only a catalog entry. The administrator chooses
 the files and approves them for sharing with the room.
 
-The bridge publishes as a separate desktop-share participant, with no
-camera or microphone. It advances every eight seconds, shows at most 20
+The bridge publishes as a separate desktop-share participant. PDF sharing
+uses only a video track. It advances every eight seconds, shows at most 20
 PDF pages, and stops automatically. Each bridge runs one share at a time.
 Use the optional `room` field for a single-room trial. The recorder and
 recording delivery continue to use their existing configuration.
 
+#### Video with audio
+
+Set `videos` alongside `decks`, or use `videos` on its own. For example,
+`"videos": {"intro": "/srv/meeting-presentations/intro.mp4"}`. Each
+entry must be a local, administrator-approved MP4 or WebM, at most
+100 MiB and five minutes long, with codecs supported by the configured
+Chromium. H.264 with AAC in MP4 and VP8 with Opus in WebM are typical.
+A moderator can write `Example, play the video intro` or
+`Example, reproduce el vídeo intro` in the same room's group chat.
+The media participant publishes the clip's picture and audio as
+separate Jitsi tracks, plays once, and leaves at the end.
+
+The picture preserves its aspect ratio. If a recorder's viewport crops the
+desktop share, measure the recording with an edge-marked test clip. Set
+`videoFrameScale` in `roomPresenter` to fit the picture into the visible
+upper-left region of the desktop share. It defaults to `1` and accepts
+values from `0.25` to `1`. This setting also affects the video seen by
+participants. PDFs keep their existing framing.
+
 #### Shared bridge
 
-On a shared bridge, set `personas` instead of `persona` and `decks`. Each
+On a shared bridge, put the `decks` and `videos` under `personas`. Each
 entry must be a persona known to the bridge. Its allowed departments and
-PDF catalog are matched independently.
+media catalog are matched independently.
 
 ```json
 {
@@ -112,7 +131,8 @@ PDF catalog are matched independently.
     "personas": {
       "example-a": {
         "departments": ["department-a"],
-        "decks": {"demo": "/srv/meeting-presentations/department-a/demo.pdf"}
+        "decks": {"demo": "/srv/meeting-presentations/department-a/demo.pdf"},
+        "videos": {"intro": "/srv/meeting-presentations/department-a/intro.mp4"}
       },
       "example-b": {
         "departments": ["department-b"],
@@ -127,15 +147,15 @@ PDF catalog are matched independently.
 The read-only lookup receives `room:<name>` and must verify the live order
 for that exact room before printing its department as its only output.
 The lookup must reject missing, ambiguous or invalid orders. A live
-moderator can request the persona's PDF when the verified department
+moderator can request the persona's media when the verified department
 appears in that persona's policy. Shared presentation policy has no
 effect on message routing or reply identities.
 
 A root-run shared bridge requires the `worker` block. Use a dedicated,
 unprivileged Unix account for the media worker and give it read access to
-the approved PDF files. The helper is started with cleared supplementary
+the approved media files. The helper is started with cleared supplementary
 groups, no new privileges, and a fresh environment. Keep the application,
-lookup, PDF catalog and their parent directories administrator-managed.
+lookup, media catalog and their parent directories administrator-managed.
 
 ### Automatic meeting room enrollment
 

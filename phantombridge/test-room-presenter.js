@@ -34,6 +34,7 @@ async function main() {
   assert.equal(published.length, 1);
 
   const scoped = [];
+  const clip = path.resolve('sample.mp4');
   let releaseLookup;
   let lookupCount = 0;
   const sharedConfig = {
@@ -42,7 +43,7 @@ async function main() {
     orderLookup: [path.resolve('lookup'), '--readonly'],
     personas: {
       first: {departments: ['dept-a'], decks: {demo: file}},
-      second: {departments: ['dept-b'], decks: {demo: path.resolve('other.pdf')}},
+      second: {departments: ['dept-b'], decks: {demo: path.resolve('other.pdf')}, videos: {demo: clip}},
     },
   };
   assert.throws(() => createRoomPresenter({...sharedConfig, orderLookup: ['lookup']}), /absolute/);
@@ -62,6 +63,8 @@ async function main() {
   assert.equal(shared.start('room-a', 'unknown, show presentation demo', canPresent), null);
   assert.equal(shared.start('invalid/room', 'first, show presentation demo', canPresent), null);
   assert.equal(shared.start('room-a', 'first, show presentation private', canPresent), null);
+  assert.equal(shared.start('room-b', 'first, play the video demo', canPresent), null);
+  assert.equal(shared.start('room-b', 'second, reproduce el vídeo ../sample', canPresent), null);
   assert.equal(lookupCount, 0);
   assert.deepEqual(await shared.start('room-a', 'second, show presentation demo', canPresent), {denied: true});
   assert.deepEqual(await shared.start('missing', 'first, show presentation demo', canPresent), {denied: true});
@@ -80,6 +83,16 @@ async function main() {
   assert.deepEqual(await shared.start('room-a', 'first, show presentation demo', canPresent), {id: 'demo'});
   assert.deepEqual(scoped.map(job => [job.room, job.persona, job.file]),
     [['room-b', 'second', path.resolve('other.pdf')], ['room-a', 'first', file]]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await shared.start('room-a', 'Second, reproduce el vídeo demo', canPresent), {denied: true});
+  assert.deepEqual(await shared.start('room-b', 'Second, reproduce el vídeo demo', canPresent), {id: 'demo', video: true});
+  assert.equal(scoped.at(-1).file, clip);
+  assert.equal(scoped.at(-1).video, true);
+  assert.equal(scoped.at(-1).videoFrameScale, 1);
+  assert.throws(() => createRoomPresenter({...sharedConfig, videoFrameScale: Number.NaN}), /videoFrameScale/);
+  assert.throws(() => createRoomPresenter({...sharedConfig, personas: {
+    first: {departments: ['dept-a'], videos: {demo: file}},
+  }}), /\.mp4 or \.webm/);
 }
 
 main().catch(error => {

@@ -6,32 +6,45 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const {pipeline} = require('node:stream/promises');
 const {promisify} = require('node:util');
 
 const run = promisify(execFile);
 const MAX_PAGES = 20;
 const SLIDE_MS = 8000;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_VIDEO_SECONDS = 300;
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ROOM = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const PERSONA = /^[a-z0-9_-]{1,48}$/i;
-const COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:(?:por favor,?\s*)?(?:muestra(?:nos)?|comparte)(?:\s+la)?\s+presentaci[oó]n|(?:show|share)\s+(?:the\s+)?presentation)\s+([a-z0-9-]+)[.!]?$/i;
+const COMMAND = /^([a-z0-9_-]{1,48}),\s*(?:(?:por favor,?\s*)?(?:muestra(?:nos)?|comparte|reproduce)(?:\s+(?:la|el))?\s+|(?:show|share|play)\s+(?:the\s+)?)(presentaci[oó]n|presentation|v[ií]deo)\s+([a-z0-9-]+)[.!]?$/i;
 const SYSTEM_ENV = {PATH: '/usr/bin:/bin', LANG: 'C.UTF-8'};
 
 function absolute(value) {
   return typeof value === 'string' && path.isAbsolute(value);
 }
 
-function catalog(decks) {
-  if (!decks || Array.isArray(decks) || typeof decks !== 'object') {
+function catalog(entries, extensions) {
+  if (!entries || Array.isArray(entries) || typeof entries !== 'object') {
     throw new Error('Invalid roomPresenter configuration');
   }
-  const entries = new Map(Object.entries(decks));
-  for (const [id, file] of entries) {
-    if (!ID.test(id) || !absolute(file) || !file.endsWith('.pdf')) {
-      throw new Error('roomPresenter decks require a slug and an absolute PDF path');
+  const files = new Map(Object.entries(entries));
+  for (const [id, file] of files) {
+    if (!ID.test(id) || !absolute(file) || !extensions.includes(path.extname(file))) {
+      throw new Error('roomPresenter entries require a slug and an absolute ' + extensions.join(' or ') + ' path');
     }
   }
-  return entries;
+  return files;
+}
+
+function mediaCatalog(policy) {
+  if (!Object.hasOwn(policy, 'decks') && !Object.hasOwn(policy, 'videos')) {
+    throw new Error('roomPresenter requires a media catalog');
+  }
+  return {
+    decks: catalog(Object.hasOwn(policy, 'decks') ? policy.decks : {}, ['.pdf']),
+    videos: catalog(Object.hasOwn(policy, 'videos') ? policy.videos : {}, ['.mp4', '.webm']),
+  };
 }
 
 async function lookupDepartment(argv, room, signal) {
@@ -47,6 +60,10 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment} = {}) 
     throw new Error('Invalid roomPresenter configuration');
   }
   const shared = Object.hasOwn(config, 'personas');
+  const {videoFrameScale = 1} = config;
+  if (!Number.isFinite(videoFrameScale) || videoFrameScale < 0.25 || videoFrameScale > 1) {
+    throw new Error('roomPresenter videoFrameScale must be between 0.25 and 1');
+  }
   const policies = new Map();
   if (shared) {
     if (Object.hasOwn(config, 'persona') || !config.personas || Array.isArray(config.personas) ||
@@ -60,13 +77,13 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment} = {}) 
           !policy.departments.every(department => typeof department === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(department))) {
         throw new Error('Invalid shared roomPresenter persona or departments');
       }
-      policies.set(name.toLowerCase(), {name, departments: new Set(policy.departments), decks: catalog(policy.decks)});
+      policies.set(name.toLowerCase(), {name, departments: new Set(policy.departments), ...mediaCatalog(policy)});
     }
   } else {
     if (typeof config.persona !== 'string' || !PERSONA.test(config.persona)) {
       throw new Error('Invalid roomPresenter persona');
     }
-    policies.set(config.persona.toLowerCase(), {name: config.persona, decks: catalog(config.decks)});
+    policies.set(config.persona.toLowerCase(), {name: config.persona, ...mediaCatalog(config)});
   }
   const worker = config.worker;
   if (Object.hasOwn(config, 'worker') && (!absolute(worker?.setpriv) ||
@@ -83,8 +100,10 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment} = {}) 
     const match = COMMAND.exec(text.trim());
     if (!match || !ROOM.test(room) || (config.room && config.room !== room)) return null;
     const policy = policies.get(match[1].toLowerCase());
-    const id = match[2].toLowerCase();
-    if (!policy?.decks.has(id) || !canPresent(policy.name, shared)) return null;
+    const video = /^v[ií]deo$/i.test(match[2]);
+    const id = match[3].toLowerCase();
+    const file = (video ? policy?.videos : policy?.decks)?.get(id);
+    if (!file || !canPresent(policy.name, shared)) return null;
     if (active) return Promise.resolve({busy: true});
 
     const controller = new AbortController();
@@ -108,8 +127,8 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment} = {}) 
         }
         await emit({
           host: config.host, chrome: config.chrome, pdftoppm: config.pdftoppm,
-          room, persona: policy.name, file: policy.decks.get(id), signal: controller.signal,
-          ready: () => ready({id}),
+          room, persona: policy.name, file, video, videoFrameScale, signal: controller.signal,
+          ready: () => ready(video ? {id, video} : {id}),
         });
       } catch (error) {
         if (!controller.signal.aborted) console.error('[presenter]', error.message);
@@ -153,13 +172,15 @@ async function publishAsWorker(worker, {signal, ready, ...job}) {
   }
 }
 
-async function publishPresentation({host, room, persona, file, pdftoppm, chrome, signal, ready}) {
+async function publishPresentation({host, room, persona, file, video, videoFrameScale, pdftoppm, chrome, signal, ready}) {
   if (process.platform !== 'linux' || process.getuid() === 0) {
     throw new Error('Presentation requires unprivileged Linux Chromium');
   }
   if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(room)) throw new Error('Invalid presentation room');
   const stat = await fs.stat(file);
-  if (!stat.isFile() || stat.size > 25 * 1024 * 1024) throw new Error('Invalid presentation PDF');
+  if (!stat.isFile() || !stat.size || stat.size > (video ? MAX_VIDEO_BYTES : 25 * 1024 * 1024)) {
+    throw new Error('Invalid presentation asset');
+  }
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'phantom-presenter-'));
   const env = {
@@ -180,16 +201,20 @@ async function publishPresentation({host, room, persona, file, pdftoppm, chrome,
   };
   signal.addEventListener('abort', stop, {once: true});
   try {
-    await run(pdftoppm, ['-png', '-scale-to', '1280', '-f', '1', '-l', String(MAX_PAGES + 1),
-      file, path.join(dir, 'slide')], {env, signal, timeout: 12000});
-    const slides = (await fs.readdir(dir)).filter(name => /^slide-\d+\.png$/.test(name))
-      .sort((a, b) => a.localeCompare(b, 'en', {numeric: true}));
-    if (!slides.length || slides.length > MAX_PAGES) throw new Error('Unsupported presentation page count');
+    let slides = [];
+    if (!video) {
+      await run(pdftoppm, ['-png', '-scale-to', '1280', '-f', '1', '-l', String(MAX_PAGES + 1),
+        file, path.join(dir, 'slide')], {env, signal, timeout: 12000});
+      slides = (await fs.readdir(dir)).filter(name => /^slide-\d+\.png$/.test(name))
+        .sort((a, b) => a.localeCompare(b, 'en', {numeric: true}));
+      if (!slides.length || slides.length > MAX_PAGES) throw new Error('Unsupported presentation page count');
+    }
     const token = '/' + randomBytes(24).toString('hex') + '/';
     const routes = new Map(slides.map((name, index) => [token + index, name]));
     const html = await fs.readFile(path.join(__dirname, 'room-presenter.html'));
     const app = await fs.readFile(path.join(__dirname, 'room-presenter-browser.js'));
-    const config = JSON.stringify({host, room, displayName: persona + ' · presentation', slides: slides.length, slideMs: SLIDE_MS});
+    const config = JSON.stringify({host, room, displayName: persona + (video ? ' · video' : ' · presentation'),
+      slides: slides.length, slideMs: SLIDE_MS, video, videoFrameScale, maxVideoSeconds: MAX_VIDEO_SECONDS});
     server = http.createServer(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
@@ -198,6 +223,22 @@ async function publishPresentation({host, room, persona, file, pdftoppm, chrome,
       if (req.url === token) return res.writeHead(200, {'Content-Type': 'text/html'}).end(html);
       if (req.url === token + 'app.js') return res.writeHead(200, {'Content-Type': 'text/javascript'}).end(app);
       if (req.url === token + 'config') return res.writeHead(200, {'Content-Type': 'application/json'}).end(config);
+      if (video && req.url === token + 'clip') {
+        let clip;
+        try {
+          clip = await fs.open(file, 'r');
+          const current = await clip.stat();
+          if (!current.isFile() || current.size !== stat.size || signal.aborted) return res.writeHead(404).end();
+          const type = file.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
+          res.writeHead(200, {'Content-Type': type, 'Content-Length': stat.size});
+          await pipeline(clip.createReadStream({start: 0, end: stat.size - 1, autoClose: false}), res, {signal});
+        } catch {
+          if (!res.headersSent && !res.destroyed) res.writeHead(404).end();
+        } finally {
+          await clip?.close().catch(() => {});
+        }
+        return;
+      }
       const name = routes.get(req.url);
       if (!name) return res.writeHead(404).end();
       try {
@@ -214,6 +255,7 @@ async function publishPresentation({host, room, persona, file, pdftoppm, chrome,
     signal.throwIfAborted();
     browser = spawn(chrome, ['--headless=new', '--disable-dev-shm-usage', '--no-first-run',
       '--no-default-browser-check', '--disable-background-networking', '--enable-logging=stderr',
+      ...(video ? ['--autoplay-policy=no-user-gesture-required'] : []),
       '--user-data-dir=' + path.join(dir, 'chrome'), 'http://127.0.0.1:' + server.address().port + token],
     {env, detached: true, stdio: ['ignore', 'ignore', 'pipe']});
     let published = false;
@@ -221,12 +263,13 @@ async function publishPresentation({host, room, persona, file, pdftoppm, chrome,
     timer = setTimeout(stop, 25000);
     browser.stderr.setEncoding('utf8');
     browser.stderr.on('data', chunk => {
-      if (published) return;
       logs = (logs + chunk).slice(-4096);
+      if (video && logs.includes('PHANTOM_VIDEO_ENDED')) return stop();
+      if (published) return;
       if (!logs.includes('PHANTOM_PRESENTATION_PUBLISHED')) return;
       published = true;
       clearTimeout(timer);
-      timer = setTimeout(stop, Math.max(24000, slides.length * SLIDE_MS + 8000));
+      timer = setTimeout(stop, video ? (MAX_VIDEO_SECONDS + 5) * 1000 : Math.max(24000, slides.length * SLIDE_MS + 8000));
       ready();
     });
     await new Promise((resolve, reject) => {

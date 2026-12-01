@@ -2775,7 +2775,7 @@ if (JITSI_MODE) {
           const started = roomPresenter.start(room, text, canPresent);
           if (started) {
             void started.then(result => {
-              const notice = result.id ? 'Presentación iniciada: ' + result.id
+              const notice = result.id ? (result.video ? 'Vídeo iniciado: ' : 'Presentación iniciada: ') + result.id
                 : result.busy ? 'Ya hay una presentación en curso.'
                 : result.denied ? 'La presentación no está autorizada para esta sala.'
                 : 'No se pudo iniciar la presentación.';
