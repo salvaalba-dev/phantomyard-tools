@@ -30,9 +30,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class DriveReader:
-    def __init__(self, token, roots, open_url=None):
+    def __init__(self, token, roots, open_url=None, *, excluded=()):
         self.token = token
         self.roots = frozenset(roots)
+        self.excluded = frozenset(excluded)
         self.open_url = open_url or urllib.request.build_opener(NoRedirect()).open
 
     def read(self, file_id, parameters, limit, suffix=""):
@@ -68,7 +69,7 @@ class DriveReader:
         snapshot = []
         seen = set()
         for _ in range(24):
-            if file_id in seen:
+            if file_id in seen or file_id in self.excluded:
                 break
             seen.add(file_id)
             data = self.metadata(file_id)
@@ -121,7 +122,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not DRIVE_ID.fullmatch(file_id):
                 raise ValueError("Invalid request")
             credentials = self.server.workspace._get_creds([DRIVE_SCOPE])
-            data = DriveReader(credentials.token, self.server.roots).pdf(file_id)
+            data = DriveReader(
+                credentials.token, self.server.roots, excluded=self.server.excluded
+            ).pdf(file_id)
         except Exception:  # noqa: BLE001 - keep Workspace errors and file IDs private
             self.send_response(404)
             self.end_headers()
@@ -138,10 +141,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--root", action="append", required=True)
+    parser.add_argument("--exclude", action="append", default=[])
     args = parser.parse_args()
     if (
         not os.path.isabs(args.workspace)
         or any(not DRIVE_ID.fullmatch(root) for root in args.root)
+        or any(not DRIVE_ID.fullmatch(item) for item in args.exclude)
         or os.environ.get("LISTEN_PID") != str(os.getpid())
         or os.environ.get("LISTEN_FDS") != "1"
     ):
@@ -163,6 +168,7 @@ def main():
             sys.exit("Expected a listening Unix socket")
         server.workspace = workspace
         server.roots = args.root
+        server.excluded = args.exclude
         server.serve_forever()
 
 
