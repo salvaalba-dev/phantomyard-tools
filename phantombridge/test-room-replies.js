@@ -52,12 +52,23 @@ setup({
 const xmppLib = require('@xmpp/client');
 const xml = xmppLib.xml;
 const xmpp = new EventEmitter();
+const conference = '@conference.meet.example.com';
 const sent = [];
 const presences = [];
+let onPresence = confirmPresence;
+
+function confirmPresence(stanza) {
+  xmpp.emit('stanza', xml('presence', {from: stanza.attrs.to, id: stanza.attrs.id},
+    xml('x', {xmlns: 'http://jabber.org/protocol/muc#user'}, xml('status', {code: '110'}))));
+}
 
 xmpp.send = async (stanza) => {
+  assert.equal(xmpp.status, 'online', 'No stanza may be sent before XMPP authentication');
   if (stanza.is('message')) sent.push(stanza);
-  if (stanza.is('presence') && !stanza.attrs.type) presences.push(stanza);
+  if (stanza.is('presence') && !stanza.attrs.type) {
+    presences.push(stanza);
+    onPresence(stanza);
+  }
   if (stanza.is('iq')) {
     xmpp.emit('stanza', xml('iq', {type: 'result', id: stanza.attrs.id, from: 'focus.test'},
       xml('conference', {xmlns: 'http://jitsi.org/protocol/focus', ready: 'true'})));
@@ -153,12 +164,40 @@ async function run() {
   const publicKeys = [keyA, keyB].map(getPublicKey);
   const unconfigured = await bridge._joinRoomForTest('room-without-reply-identity');
   assert.deepEqual(unconfigured, {ok: false, error: 'room has no configured reply identity'});
-  assert.equal((await bridge._joinRoomForTest(rooms[0], {nick: 'tester', displayName: 'Test Persona'})).ok, true);
-  assert.equal((await bridge._joinRoomForTest(rooms[1], {nick: 'other'})).ok, true);
+  xmpp.status = 'open';
+  let joined = false;
+  const first = bridge._joinRoomForTest(rooms[0], {nick: 'tester', displayName: 'Test Persona'});
+  const duplicate = bridge._joinRoomForTest(rooms[0], {nick: 'duplicate'});
+  first.then(() => { joined = true; });
+  onPresence = stanza => xmpp.emit('stanza', xml('presence', {from: stanza.attrs.to},
+    xml('x', {xmlns: 'http://jabber.org/protocol/muc#user'}, xml('status', {code: '100'}))));
+  await delay(120);
+  assert.equal(presences.length, 0);
+  xmpp.status = 'online';
+  await until(() => presences.length === 1);
+  assert.equal(joined, false, 'Only Jitsi self-presence confirms the join');
+  confirmPresence(presences[0]);
+  assert.equal((await first).ok, true);
+  assert.equal((await duplicate).ok, true);
+
+  onPresence = stanza => xmpp.emit('stanza', xml('presence', {
+    from: stanza.attrs.to, type: 'error', id: stanza.attrs.id,
+  }, xml('error', {type: 'auth'}, xml('not-authorized', {xmlns: 'urn:ietf:params:xml:ns:xmpp-stanzas'}))));
+  assert.deepEqual(await bridge._joinRoomForTest(rooms[1], {nick: 'other'}),
+    {ok: false, error: 'Jitsi rejected the room presence: not-authorized'});
+  onPresence = () => {
+    xmpp.status = 'disconnect';
+    xmpp.emit('disconnect');
+  };
+  const reconnect = bridge._joinRoomForTest(rooms[1], {nick: 'other'});
+  await until(() => presences.length === 3);
+  onPresence = confirmPresence;
+  xmpp.status = 'online';
+  assert.equal((await reconnect).ok, true);
   assert.deepEqual(presences.map(stanza => [
     stanza.attrs.to.split('/').at(-1),
     stanza.getChild('nick', 'http://jabber.org/protocol/nick')?.getText(),
-  ]), [['tester', 'Test Persona'], ['other', 'other']]);
+  ]), [['tester', 'Test Persona'], ['other', 'other'], ['other', 'other'], ['other', 'other']]);
   bridge._subscribeIncomingForTest();
   const subs = socketFrames.slice();
   await until(() => subs.length === 3 && subs.every(socket => socket.frames.some(frame => frame[0] === 'REQ')));
@@ -167,7 +206,6 @@ async function run() {
   assert.deepEqual(subs.map(socket => socket.frames.find(frame => frame[0] === 'REQ')[2]['#p']),
     [[bridgePk], ...publicKeys.map(pk => [pk])]);
 
-  const conference = '@conference.meet.example.com';
   for (const [i, room] of rooms.entries()) {
     xmpp.emit('stanza', xml('message', {type: 'groupchat', from: room + conference + '/human'},
       xml('body', {}, 'Question ' + i)));

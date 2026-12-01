@@ -25,6 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const {setTimeout: delay} = require('node:timers/promises');
 const {nip19, finalizeEvent, generateSecretKey, getPublicKey, getEventHash, verifyEvent} = require('nostr-tools');
 const nip44 = require('nostr-tools/nip44');
 const {makeAuthEvent} = require('nostr-tools/nip42');
@@ -2504,6 +2505,10 @@ function buildUntrustedRoomRelayPayload(room, nick, text) {
 // ---------------------------------------------------------------------------
 const rooms = new Map();         // room -> {joinedAt, nick, agents: [names]}
 let pendingRoomJoins = 0;
+const roomJoins = new Map();
+const pendingPresence = new Map();
+const MUC_USER = 'http://jabber.org/protocol/muc#user';
+const STANZA_ERRORS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
 const pendingIQs = new Map();    // id -> {resolve, reject, timer}
 const discoPings = new Map();    // id -> {room, timer}
 const DEFAULT_TIMEOUT_MIN = 15;
@@ -2645,8 +2650,20 @@ if (JITSI_MODE) {
   });
 
   xmpp.on('error', (err) => console.error('[xmpp] error:', err.message));
-  xmpp.on('offline', () => {
+  let xmppSession = 0;
+  function onXmppDisconnect() {
+    xmppSession++;
     roomPresenter?.stop();
+    for (const [id, request] of pendingIQs) {
+      pendingIQs.delete(id);
+      clearTimeout(request.timer);
+      request.reject(new Error('XMPP disconnected'));
+    }
+    for (const request of pendingPresence.values()) request.finish(new Error('XMPP disconnected'));
+  }
+  xmpp.on('disconnect', onXmppDisconnect);
+  xmpp.on('offline', () => {
+    onXmppDisconnect();
     console.log('[xmpp] offline');
   });
   xmpp.on('online', async (address) => {
@@ -2702,32 +2719,39 @@ if (JITSI_MODE) {
       const from = stanza.attrs.from || '';
       const [roomJid, nick] = from.split('/');
       const room = roomJid ? roomJid.replace(ROOM_SUFFIX, '') : '';
-      const selfNick = (rooms.get(room) || {}).nick || NICK;
-      if (rooms.has(room) && nick && nick.toLowerCase() !== selfNick.toLowerCase() && nick.toLowerCase() !== 'focus') {
+      if (roomJid !== room + ROOM_SUFFIX) return;
+      const joining = pendingPresence.get(room);
+      const mucUser = stanza.getChild('x', MUC_USER);
+      if (stanza.attrs.type === 'error') {
+        const condition = stanza.getChild('error')?.children.find(child =>
+          typeof child === 'object' && child.getNS() === STANZA_ERRORS && child.name !== 'text')?.name;
+        if (joining && from === joining.to && (!stanza.attrs.id || stanza.attrs.id === joining.id)) {
+          joining.finish(new Error('Jitsi rejected the room presence: ' + (condition || 'unknown condition')));
+        }
+        return;
+      }
+      if (joining && from === joining.to && !stanza.attrs.type &&
+          mucUser?.getChildren('status').some(status => status.attrs.code === '110')) {
+        joining.finish();
+        return;
+      }
+      const selfNick = rooms.get(room)?.nick || joining?.nick || NICK;
+      if ((rooms.has(room) || joining) && nick && nick.toLowerCase() !== selfNick.toLowerCase() && nick.toLowerCase() !== 'focus') {
         if (roomPresenter && roomJid === room + ROOM_SUFFIX) {
           const moderators = roomModerators.get(room);
-          const item = stanza.getChild('x', 'http://jabber.org/protocol/muc#user')?.getChild('item');
+          const item = mucUser?.getChild('item');
           if (!stanza.attrs.type && item?.attrs.role === 'moderator') moderators?.add(nick);
           else if (stanza.attrs.type === 'unavailable' || item) moderators?.delete(nick);
         }
         const occ = roomOccupants.get(room) || new Set();
         if (stanza.attrs.type === 'unavailable') {
           occ.delete(nick);
-          if (occ.size === 0) scheduleAloneLeave(room);
+          if (occ.size === 0 && rooms.has(room)) scheduleAloneLeave(room);
         } else {
           occ.add(nick);
           cancelAloneLeave(room);
         }
         roomOccupants.set(room, occ);
-      }
-      if (stanza.attrs.type === 'error') {
-        console.error('[xmpp] ERROR presence at', from, '->', (stanza.getChild('error')||{}).getChildText ? '' : '');
-        const errEl = stanza.getChild('error');
-        if (errEl) console.error('[xmpp]   condition:', errEl.getChildText && (errEl.getChildText('item-not-found') || errEl.getChildText('not-allowed') || errEl.getChildText('forbidden') || errEl.getChildText('conflict')) || '(see stanza)');
-        if (rooms.has(room)) {
-          console.error('[xmpp] presence error in room, clearing full state:', room);
-          await leaveRoom(room);
-        }
       }
       return;
     }
@@ -2819,6 +2843,32 @@ if (JITSI_MODE) {
     });
   }
 
+  async function waitForXmppOnline(deadline) {
+    while (xmpp.status !== 'online' && Date.now() < deadline) await delay(100);
+    if (xmpp.status !== 'online') throw new Error('Timed out waiting for authenticated XMPP');
+    if (PAUSED.jitsi) throw new Error('jitsi paused');
+  }
+
+  function confirmRoomPresence(room, roomJid, nick, displayName, password) {
+    return new Promise((resolve, reject) => {
+      const to = `${roomJid}/${nick}`;
+      const id = 'room-join-' + crypto.randomUUID();
+      const finish = error => {
+        if (pendingPresence.get(room)?.id !== id) return;
+        pendingPresence.delete(room);
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('Timed out waiting for Jitsi self-presence')), 10000);
+      pendingPresence.set(room, {to, id, nick, finish});
+      const muc = xml('x', {xmlns: 'http://jabber.org/protocol/muc'});
+      if (password) muc.append(xml('password', {}, password));
+      xmpp.send(xml('presence', {to, id}, muc,
+        xml('nick', {xmlns: 'http://jabber.org/protocol/nick'}, displayName))).catch(finish);
+    });
+  }
+
   async function joinRoom(room, opts = {}) {
     if (typeof room !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(room)) {
       return {ok: false, error: 'invalid room name'};
@@ -2833,36 +2883,55 @@ if (JITSI_MODE) {
       return {ok: false, error: 'invalid room password'};
     }
     if (PAUSED.jitsi) { console.log('[xmpp] join', room, 'rejected: jitsi paused'); return {ok: false, error: 'jitsi paused'}; }
-    if (rooms.has(room)) { console.log('[xmpp] already in room', room); return {ok: true, already: true}; }
+    if (roomJoins.has(room)) return roomJoins.get(room);
+    const join = performRoomJoin(room, opts);
+    roomJoins.set(room, join);
+    try { return await join; }
+    finally { roomJoins.delete(room); }
+  }
+
+  async function performRoomJoin(room, opts) {
     const roomJid = room + ROOM_SUFFIX;
     const nick = opts.nick || NICK;
     const displayName = opts.displayName || nick;
     console.log('[xmpp] joining', roomJid, 'as', nick);
-    let allocError = null;
+    const deadline = Date.now() + 30000;
     pendingRoomJoins++;
     try {
-      try {
-        await allocateConference(roomJid);
-        console.log('[focus] conferencia lista para', room);
-      } catch (allocErr) {
-        allocError = allocErr;
-        console.error('[focus] allocation failed (continuing with join):', allocErr.message);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await waitForXmppOnline(deadline);
+        if (rooms.has(room)) return {ok: true, already: true};
+        const session = xmppSession;
+        let allocError = null;
+        try {
+          try {
+            await allocateConference(roomJid);
+          } catch (error) {
+            allocError = error.message;
+            console.error('[focus] allocation failed (continuing with join):', allocError);
+          }
+          if (session !== xmppSession || xmpp.status !== 'online') throw new Error('XMPP disconnected');
+          if (PAUSED.jitsi) throw new Error('jitsi paused');
+          roomOccupants.set(room, new Set());
+          if (roomPresenter) roomModerators.set(room, new Set());
+          await confirmRoomPresence(room, roomJid, nick, displayName, opts.password);
+          if (session !== xmppSession || xmpp.status !== 'online') throw new Error('XMPP disconnected');
+          if (PAUSED.jitsi) {
+            await xmpp.send(xml('presence', {to: `${roomJid}/${nick}`, type: 'unavailable'}));
+            throw new Error('jitsi paused');
+          }
+          rooms.set(room, {joinedAt: Date.now(), nick, displayName});
+          lastActivity.set(room, Date.now());
+          const timeout = parseInt(opts.timeout, 10);
+          if (timeout > 0) roomTimeouts.set(room, timeout);
+          console.log('[xmpp] joined', room, 'as', nick, '(presence confirmed)');
+          return {ok: true, allocError};
+        } catch (error) {
+          roomOccupants.delete(room);
+          roomModerators.delete(room);
+          if (attempt || (session === xmppSession && xmpp.status === 'online')) throw error;
+        }
       }
-      const muc = xml('x', {xmlns: 'http://jabber.org/protocol/muc'});
-      if (opts.password) muc.append(xml('password', {}, opts.password));
-      // Jitsi displays the presence nickname, independently of the MUC address.
-      await xmpp.send(xml('presence', {to: `${roomJid}/${nick}`}, muc,
-        xml('nick', {xmlns: 'http://jabber.org/protocol/nick'}, displayName)));
-      rooms.set(room, {joinedAt: Date.now(), nick, displayName});
-      lastActivity.set(room, Date.now());
-      roomOccupants.set(room, new Set());
-      if (roomPresenter) roomModerators.set(room, new Set());
-      if (opts.timeout) {
-        const n = parseInt(opts.timeout, 10);
-        if (!isNaN(n) && n > 0) roomTimeouts.set(room, n);
-      }
-      console.log('[xmpp] joined', room, 'as', nick, '(inactivity timeout ' + getTimeoutMin(room) + ' min)');
-      return {ok: true, allocError: allocError ? allocError.message : null};
     } catch (err) {
       console.error('[xmpp] error join', room, err.message);
       return {ok: false, error: err.message};
