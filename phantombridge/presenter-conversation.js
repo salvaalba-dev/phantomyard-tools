@@ -3,6 +3,7 @@
 const http = require('node:http');
 const path = require('node:path');
 const {driveId} = require('./presenter-drive');
+const {ROOM} = require('./presenter-catalog');
 
 const MAX_TEXT = 2400;
 const MAX_REPLY = 4096;
@@ -60,14 +61,16 @@ function createConversationPresenter(settings, personaNames, interpret = planner
   const policies = new Map();
   for (const [persona, policy] of Object.entries(settings)) {
     if (!personaNames.has(persona) || !path.isAbsolute(policy?.socket ?? '') ||
-        Object.keys(policy).some(key => !['socket', 'moderatorDelegatesDrive'].includes(key)) ||
-        (policy.moderatorDelegatesDrive !== undefined && typeof policy.moderatorDelegatesDrive !== 'boolean')) {
+        Object.keys(policy).some(key => !['socket', 'moderatorDelegatesDrive', 'driveRooms'].includes(key)) ||
+        (policy.moderatorDelegatesDrive !== undefined && typeof policy.moderatorDelegatesDrive !== 'boolean') ||
+        (policy.driveRooms !== undefined && (!Array.isArray(policy.driveRooms) ||
+          !policy.driveRooms.every(room => typeof room === 'string' && ROOM.test(room))))) {
       throw new Error('Invalid conversational presenter persona policy');
     }
     policies.set(persona, policy);
   }
   const pending = new Set();
-  function start(text, canPresent, {dedicated, perform, driveScope}) {
+  function start(text, canPresent, {dedicated, perform, driveScope, room}) {
     const addressed = /^@?([a-z0-9_-]{1,48})\s*(?:[:,]\s*|\s+)/i.exec(text);
     const named = addressed?.[1].toLowerCase();
     const persona = personaNames.has(named) ? named : dedicated;
@@ -78,7 +81,9 @@ function createConversationPresenter(settings, personaNames, interpret = planner
     pending.add(persona);
     return (async () => {
       try {
-        const department = policy.moderatorDelegatesDrive === true ? await driveScope(persona) : undefined;
+        const delegated = policy.moderatorDelegatesDrive === true &&
+          (policy.driveRooms === undefined || policy.driveRooms.includes(room));
+        const department = delegated ? await driveScope(persona) : undefined;
         if (!canPresent(persona)) return {denied: true};
         const plan = await interpret(policy.socket, text, department);
         if (!canPresent(persona)) return {denied: true};

@@ -33,6 +33,10 @@ async function checkConversationPresenter() {
   assert.deepEqual(await controller.start(driveRequest, () => allowed, options), {...plan, department: 'dept-a'});
   const webOnly = createConversationPresenter({first: {socket}}, new Set(['first']), async () => plan);
   assert.deepEqual(await webOnly.start(driveRequest, () => allowed, options), {denied: true});
+  const protectedRoom = createConversationPresenter({first: {socket, moderatorDelegatesDrive: true,
+    driveRooms: ['approved']}}, new Set(['first']), async () => plan);
+  assert.deepEqual(await protectedRoom.start(driveRequest, () => allowed, {...options, room: 'other'}),
+    {denied: true});
   await new Promise(resolve => setImmediate(resolve));
   allowed = false;
   assert.deepEqual(await controller.start('First, show the workshop agenda', () => allowed, options), {pass: true});
