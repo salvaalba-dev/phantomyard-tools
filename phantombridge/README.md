@@ -58,6 +58,41 @@ versioned: the `config.json.bak` files contain secrets).
   A deployment can opt into automatic enrollment from PhantomMeet using the
   root-managed [room enrollment helper](#automatic-meeting-room-enrollment).
 
+### Optional presentation sharing
+
+On a dedicated, unprivileged bridge for a persona, register PDFs approved
+for every participant in that persona's enrolled rooms. Keep the files and
+configuration administrator-managed and readable by the bridge account.
+Chromium must be able to run with its normal sandbox, and the Jitsi site
+must admit the media participant without credentials.
+
+```json
+{
+  "roomPresenter": {
+    "persona": "example",
+    "host": "meet.example.com",
+    "chrome": "/usr/bin/google-chrome",
+    "pdftoppm": "/usr/bin/pdftoppm",
+    "decks": {"demo": "/srv/meeting-presentations/demo.pdf"}
+  }
+}
+```
+
+In an enrolled room's group chat, a Jitsi moderator can write
+`Example, show the presentation demo` or `Example, muestra la presentación demo`.
+The bridge accepts the request from live moderator presence in that room
+and only when the named persona is on its roster. Normal group messages
+continue through the relay. The presentation request is handled directly
+by the bridge, with no persona tool execution or change of trust for room
+chat. The request names only a catalog entry. The administrator chooses
+the files and approves them for sharing with the room.
+
+The bridge publishes as a separate desktop-share participant, with no
+camera or microphone. It advances every eight seconds, shows at most 20
+PDF pages, and stops automatically. Each bridge runs one share at a time.
+Use the optional `room` field for a single-room trial. The recorder and
+recording delivery continue to use their existing configuration.
+
 ### Automatic meeting room enrollment
 
 Use a dedicated bridge for each enrolled persona. Configure a root-owned
