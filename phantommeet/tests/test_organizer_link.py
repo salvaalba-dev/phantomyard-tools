@@ -45,9 +45,11 @@ def test_link_binds_phantomorg_human_without_exposing_channel_identity():
     assert claims["exp"] - claims["iat"] == 600
     assert set(claims["context"]["user"]) == {
         "id",
+        "moderator",
         "phantommeet_organizer",
         "phantommeet_expires",
     }
+    assert claims["context"]["user"]["moderator"] is True
     alternate = dict(EVIDENCE, sender_channel="nostr", sender_id="synthetic-npub")
     other_url = urlsplit(organizer_link(ORG, alternate, **CONFIG))
     assert parse_qs(url.query)["jwt"] == parse_qs(other_url.query)["jwt"]
