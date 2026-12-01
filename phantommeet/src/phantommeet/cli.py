@@ -55,6 +55,63 @@ def upload_presenter_media(
     click.echo(f"Registered {kind} {alias} for {persona}")
 
 
+@cli.command("delete-catalog")
+@click.option("--endpoint", required=True)
+@click.option("--persona", required=True)
+@click.option("--room")
+@click.option("--all-in-department", "department")
+@click.option(
+    "--yes", is_flag=True, help="Confirm permanent deletion of the catalog copies."
+)
+def delete_presenter_catalog(endpoint, persona, room, department, yes):
+    """Delete one meeting catalog or all meeting catalogs in a department."""
+    import http.client
+
+    from .media_upload import delete_catalog
+
+    if not yes:
+        raise click.UsageError("Permanent deletion requires --yes")
+    try:
+        delete_catalog(
+            endpoint,
+            os.getenv("PHANTOMMEET_UPLOAD_TOKEN", ""),
+            persona,
+            room=room,
+            department=department,
+        )
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("Catalog copies removed")
+
+
+@cli.command("copy-media")
+@click.option("--endpoint", required=True)
+@click.option("--persona", required=True)
+@click.option("--room", required=True)
+@click.option("--from-room", required=True)
+@click.option("--type", "kind", type=click.Choice(["pdf", "video"]), required=True)
+@click.option("--alias", required=True)
+def copy_presenter_media(endpoint, persona, room, from_room, kind, alias):
+    """Copy an existing catalog entry to another meeting in the same scope."""
+    import http.client
+
+    from .media_upload import copy_catalog_media
+
+    try:
+        copy_catalog_media(
+            endpoint,
+            os.getenv("PHANTOMMEET_UPLOAD_TOKEN", ""),
+            room,
+            persona,
+            kind,
+            alias,
+            from_room,
+        )
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("Catalog copy registered")
+
+
 @cli.command()
 @click.option(
     "--manifest",

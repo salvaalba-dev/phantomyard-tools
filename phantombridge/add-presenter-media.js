@@ -6,17 +6,27 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
 const {presenterPolicies} = require('./room-presenter');
-const {entryName, trustedDirectory, mediaType, MAX_PDF_BYTES, MAX_VIDEO_BYTES} = require('./presenter-catalog');
+const {entryName, meetingDirectory, trustedDirectory, mediaType, MAX_PDF_BYTES, MAX_VIDEO_BYTES} = require('./presenter-catalog');
 
-async function addMedia(config, persona, kind, id, source) {
-  const name = entryName(kind, id);
+async function addMedia(config, persona, kind, id, source, scope) {
   const {policies} = presenterPolicies(config);
   const policy = policies.get(persona.toLowerCase());
+  if (config.meetingCatalogDirectory) {
+    if (!scope?.room || !policy?.departments?.has(scope.department)) throw new Error('Catalog not authorized');
+    const directory = meetingDirectory(config.meetingCatalogDirectory, scope.department, scope.room, true);
+    await copyMedia(directory, kind, id, source);
+    return policy.name;
+  }
   if (!policy?.directory) throw new Error('Persona has no managed catalog');
   if ((kind === 'pdf' ? policy.decks : policy.videos).has(id)) {
     throw new Error('Alias is already registered in the bridge configuration');
   }
-  const {directory} = policy;
+  await copyMedia(policy.directory, kind, id, source);
+  return policy.name;
+}
+
+async function copyMedia(directory, kind, id, source) {
+  const name = entryName(kind, id);
   const owner = trustedDirectory(directory);
   if (process.getuid && owner.uid !== process.getuid()) {
     throw new Error('Run this command as the catalog directory owner');
@@ -71,7 +81,6 @@ async function addMedia(config, persona, kind, id, source) {
     await input.close();
     if (temporary) await fs.rm(temporary, {recursive: true, force: true});
   }
-  return policy.name;
 }
 
 async function main() {
@@ -100,4 +109,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {addMedia};
+module.exports = {addMedia, copyMedia};
