@@ -1,0 +1,202 @@
+diff --git a/src/channels/core/authenticatedCommand.ts b/src/channels/core/authenticatedCommand.ts
+--- a/src/channels/core/authenticatedCommand.ts
++++ b/src/channels/core/authenticatedCommand.ts
+@@ -56,6 +56,17 @@
+
+ export class AuthenticatedCommand {
+   private readonly options: AuthenticatedCommandOptions;
++  private routes?: readonly AuthenticatedCommand[];
++
++  static combine(primary: AuthenticatedCommand | undefined, extra: AuthenticatedCommand | undefined) {
++    if (!primary || !extra) return primary ?? extra;
++    primary.assertPersona(extra.options.persona);
++    if (primary.options.command === extra.options.command) throw new Error("Duplicate command");
++    const result = new AuthenticatedCommand(primary.options);
++    result.routes = [primary, extra];
++    return result;
++  }
++
+   private readonly seen = new Map<string, number>();
+   private attempts: Array<{ at: number; sender: string }> = [];
+
+@@ -75,6 +86,10 @@
+
+   async consume(channel: "telegram" | "phantomchat", message: CommandMessage,
+     principal: boolean, signal?: AbortSignal): Promise<boolean> {
++    if (this.routes) {
++      for (const route of this.routes) if (await route.consume(channel, message, principal, signal)) return true;
++      return false;
++    }
+     // Only false may reach ordinary dispatch. Reserved variants never reach a model.
+     if (typeof message.text !== "string") return false;
+     const command = this.options.command;
+@@ -85,7 +100,8 @@
+     const parts = message.text.trim().split(/\s+/);
+     const requestedScope = naturalLinkRequest ? naturalLinkRequest.scope : parts[1];
+     const validScope = requestedScope === undefined
+-      || (this.options.allowScopeArgument === true && SCOPE_ID.test(requestedScope));
++      || (this.options.allowScopeArgument === true && (command === "/jitsihost"
++        ? /^[a-z0-9][a-z0-9_-]{0,127}$/.test(requestedScope) : SCOPE_ID.test(requestedScope)));
+     const validSyntax = validScope && (naturalLinkRequest !== undefined
+       || (parts[0] === command && parts.length <= 2));
+     if (!validSyntax || principal !== true || signal?.aborted
+diff --git a/src/cli/run.ts b/src/cli/run.ts
+--- a/src/cli/run.ts
++++ b/src/cli/run.ts
+@@ -1,3 +1,5 @@
++import { organizerStartupCommands } from "../channels/core/organizerStartup.ts";
++import { AuthenticatedCommand } from "../channels/core/authenticatedCommand.ts";
+ import { phantomViewStartupCommands } from "../channels/core/phantomViewStartup.ts";
+ import { loadNativeRoutes } from "../channels/core/phantomViewRouteConfig.ts";
+ import { AuthenticatedCommandRegistry, verifyAuthenticatedCommandRegistry } from "../channels/core/authenticatedCommandRegistry.ts";
+@@ -144,6 +146,7 @@
+ export interface RunInput {
+   /** Fixed trusted host registration; never resolved from message or browser input. */
+   authenticatedCommands?: AuthenticatedCommandRegistry;
++  organizerCommands?: AuthenticatedCommandRegistry;
+   config?: Config;
+   out?: WriteSink;
+   err?: WriteSink;
+@@ -386,6 +389,7 @@
+
+ export async function runRun(input: RunInput = {}): Promise<number> {
+   verifyAuthenticatedCommandRegistry(input.authenticatedCommands);
++  verifyAuthenticatedCommandRegistry(input.organizerCommands);
+   const out = input.out ?? process.stdout;
+   const err = input.err ?? process.stderr;
+
+@@ -1248,8 +1252,11 @@
+         harnesses: l.harnesses,
+         agentDir: l.agentDir,
+         persona: l.persona,
+-        authenticatedCommand: input.authenticatedCommands?.bind("telegram", l.persona, () =>
+-          nativeListenerRuntime(transport, allPhantomchatPersonas.find(spec => spec.persona === l.persona)?.config.identity)),
++        authenticatedCommand: AuthenticatedCommand.combine(
++          input.authenticatedCommands?.bind("telegram", l.persona, () =>
++            nativeListenerRuntime(transport, allPhantomchatPersonas.find(spec => spec.persona === l.persona)?.config.identity)),
++          input.organizerCommands?.bind("telegram", l.persona, () => nativeListenerRuntime(transport)),
++        ),
+         runningPersonas,
+         lifecycleAccounts,
+         account: l.account,
+@@ -1477,8 +1484,10 @@
+             harnesses: personaHarnesses,
+             agentDir,
+             persona: spec.persona,
+-            authenticatedCommand: input.authenticatedCommands?.bind("phantomchat", spec.persona, () =>
+-              nativeListenerRuntime(transport, identity)),
++            authenticatedCommand: AuthenticatedCommand.combine(
++              input.authenticatedCommands?.bind("phantomchat", spec.persona, () => nativeListenerRuntime(transport, identity)),
++              input.organizerCommands?.bind("phantomchat", spec.persona, () => nativeListenerRuntime(transport)),
++            ),
+             runningPersonas,
+             lifecycleAccounts,
+             channel,
+@@ -1658,7 +1667,8 @@
+   },
+   async run({ args }) {
+     const code = await runRun({ ifNotRunning: Boolean(args["if-not-running"]),
+-      authenticatedCommands: phantomViewStartupCommands(loadNativeRoutes()) });
++      authenticatedCommands: phantomViewStartupCommands(loadNativeRoutes()),
++      organizerCommands: organizerStartupCommands() });
+     process.exitCode = code;
+   },
+ });
+diff --git a/src/channels/core/organizerStartup.ts b/src/channels/core/organizerStartup.ts
+new file mode 100644
+--- /dev/null
++++ b/src/channels/core/organizerStartup.ts
+@@ -0,0 +1,93 @@
++/** Fixed routes for the organizer issuer. Never accepts an agent tool call. */
++import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
++import { request } from "node:http";
++import { npubEncode } from "nostr-tools/nip19";
++import { AuthenticatedCommandRegistry } from "./authenticatedCommandRegistry.ts";
++import type { AuthenticatedCommandContext } from "./authenticatedCommand.ts";
++import { validPrivateControl } from "./privateControl.ts";
++
++interface Route { uid: number; persona: string; origin: string }
++
++const directory = "/etc/phantommeet";
++const socketPath = "/run/phantommeet-organizer/issuer.sock";
++const routeFile = directory + "/host-link-routes.json";
++
++function rootDirectory(path: string) {
++  const stat = lstatSync(path);
++  if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022))
++    throw new Error("Expected an operator-owned organizer issuer directory");
++}
++
++function routesForListener(): Route[] {
++  const uid = process.getuid?.();
++  if (process.platform !== "linux" || !uid) return [];
++  let fd;
++  try {
++    rootDirectory(directory);
++    fd = openSync(routeFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
++    throw error;
++  }
++  try {
++    const stat = fstatSync(fd);
++    if (!stat.isFile() || stat.uid !== 0 || stat.mode & 0o022 || stat.size > 16384)
++      throw new Error("Expected a protected organizer link route file");
++    const routes = JSON.parse(readFileSync(fd, "utf8"));
++    if (!Array.isArray(routes) || routes.length > 32) throw new Error("Invalid organizer link route count");
++    return routes.filter(route => {
++      if (!Number.isSafeInteger(route?.uid) || route.uid <= 0 ||
++          typeof route.persona !== "string" || !/^[a-z0-9_-]{1,48}$/.test(route.persona) ||
++          typeof route.origin !== "string" || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(route.origin))
++        throw new Error("Invalid organizer link route");
++      return route.uid === uid;
++    });
++  } finally { closeSync(fd); }
++}
++
++export function requestOrganizerLink(context: AuthenticatedCommandContext, origin: string, signal: AbortSignal) {
++  const body = JSON.stringify({ room: context.requestedScope, persona: context.persona,
++    channel: context.channel === "phantomchat" ? "nostr" : "telegram",
++    sender: context.channel === "phantomchat" ? npubEncode(context.sender) : context.sender,
++    sent_at: context.sentAt });
++  rootDirectory("/run/phantommeet-organizer");
++  return new Promise<string>((resolve, reject) => {
++    const req = request({ socketPath, path: "/organizer-link", method: "POST", signal,
++      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, async response => {
++      try {
++        if (response.statusCode !== 200) throw new Error("Organizer link denied");
++        let raw = "";
++        for await (const chunk of response) {
++          raw += chunk;
++          if (Buffer.byteLength(raw) > 2048) throw new Error("Organizer response too large");
++        }
++        const { link } = JSON.parse(raw);
++        const url = new URL(link);
++        const jwt = url.searchParams.get("jwt") ?? "";
++        if (url.origin !== origin || url.username || url.password || url.pathname !== "/" + context.requestedScope ||
++            !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(jwt) || link !== origin + url.pathname + "?jwt=" + jwt)
++          throw new Error("Invalid organizer link");
++        resolve(link);
++      } catch (error) { response.destroy(); reject(error); }
++    });
++    req.once("error", reject);
++    req.end(body);
++  });
++}
++
++export function organizerStartupCommands() {
++  return new AuthenticatedCommandRegistry([], routesForListener().flatMap(route =>
++    (["telegram", "phantomchat"] as const).map(channel => ({
++      persona: route.persona, channel, command: "/jitsihost", allowScopeArgument: true,
++      bind(runtime) {
++        const send = runtime.transport.sendPrivateControlMessage?.bind(runtime.transport);
++        return async (context, signal) => {
++          if (!send || !context.requestedScope || context.channel !== channel) return;
++          const link = await requestOrganizerLink(context, route.origin, signal);
++          if (validPrivateControl(channel, context.sender, link))
++            await send(context.sender, link, signal);
++        };
++      },
++    }))
++  ));
++}
