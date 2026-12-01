@@ -226,10 +226,13 @@ function createRoomPresenter(config, {publish, lookup = lookupDepartment, copyDr
         await emit({
           host: config.host, chrome: config.chrome, pdftoppm: config.pdftoppm,
           room, persona: policy.name, file, video, videoFrameScale, webUrl: web ? reference : undefined,
-          signal: controller.signal, ready: () => ready(video ? {id, video} : web ? {id, web: true} : {id}),
+          privateCatalog: Boolean(meetingCatalogDirectory), signal: controller.signal,
+          ready: () => ready(video ? {id, video} : web ? {id, web: true} : {id}),
         });
       } catch (error) {
-        if (!controller.signal.aborted) console.error('[presenter]', source ? 'Unable to present external source' : error.message);
+        if (!controller.signal.aborted) {
+          console.error('[presenter]', source || meetingCatalogDirectory ? 'Unable to start presentation' : error.message);
+        }
       } finally {
         active = undefined;
         ready({failed: true});
@@ -417,7 +420,7 @@ if (require.main === module && process.send) {
       }});
     } catch (error) {
       if (!controller.signal.aborted) {
-        console.error('[presenter]', job.webUrl ? 'Unable to present web source' : error.message);
+        console.error('[presenter]', job.webUrl || job.privateCatalog ? 'Unable to start presentation' : error.message);
         process.exitCode = 1;
       }
     } finally {
