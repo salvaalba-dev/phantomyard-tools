@@ -279,6 +279,38 @@ private interface address, `port` to its HTTPS port, `blockedHost`
 to the Jitsi hostname, and `tokenFile`, `certFile`, and `keyFile`
 to paths readable by the gateway process.
 
+#### Conversational presenter
+
+Set `roomPresenter.conversation` to an object mapping persona names to
+their planner sockets and their allowed Drive requesters. For example:
+
+```json
+{
+  "example": {
+    "socket": "/run/phantommeet-example-planner.sock",
+    "driveRequesters": ["organizer@auth.meet.example.org"]
+  }
+}
+```
+
+Apply `patches/phantombot-presentation-planner.patch` to the compatible
+PhantomBot runtime and run `node presenter-planner.js /absolute/path/to/phantombot example`
+under the persona's Unix account. Use a systemd socket with `Accept=no`
+and `SocketMode=0660`, restricting its group to the assigned bridge.
+The planner reads the group's message on stdin, runs a screened persona
+turn without tools or history, and returns one typed presentation action.
+In a shared bridge the moderator names the intended persona. In a
+dedicated bridge the sole persona can be addressed implicitly.
+
+Only a current moderator can start or stop a presentation. Drive requests
+also require a matching bare JID from Jitsi's MUC presence. Populate
+`driveRequesters` with verified accounts on the authenticated domain.
+Missing or anonymous identities fail closed. Name searches require one
+exact match within approved folders. The Drive reader verifies scope
+again before creating the copy, and the bridge checks the requester
+again before playback. Other messages follow the room's existing relay
+path. Deploy the updated reader alongside the bridge for name searches.
+
 #### Shared bridge
 
 On a shared bridge, put the `decks` and `videos` under `personas`. Each
