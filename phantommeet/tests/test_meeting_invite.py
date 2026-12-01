@@ -278,7 +278,9 @@ def test_group_enrollment_between_order_and_notice(tmp_path: Path, monkeypatch) 
     )
     with fake_bridge({"ready": True}) as url:
         script = _render_script(
-            url, tmp_path, _order_writer(tmp_path),
+            url,
+            tmp_path,
+            _order_writer(tmp_path),
             room_enroller=[sys.executable, str(enroller)],
         )
         bindir, log = _fake_phantombot(tmp_path)
@@ -287,7 +289,9 @@ def test_group_enrollment_between_order_and_notice(tmp_path: Path, monkeypatch) 
         success = _run(script, bindir, log, extra_args=ROUTING_ARGS)
         assert success.returncode == 0, success.stderr
         order, enrollment, notice = _log_lines(log)
-        assert enrollment == "enroll:" + json.loads(order.removeprefix("order:"))["--room"]
+        assert (
+            enrollment == "enroll:" + json.loads(order.removeprefix("order:"))["--room"]
+        )
         assert notice.startswith("notify")
         log.unlink()
         monkeypatch.setenv("ENROLL_EXIT", "1")

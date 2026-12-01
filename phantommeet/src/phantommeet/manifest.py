@@ -197,11 +197,15 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
             or not isinstance(enroller, list)
             or not enroller
             or not all(
-                isinstance(arg, str) and arg.strip() and not any(ord(c) < 32 for c in arg)
+                isinstance(arg, str)
+                and arg.strip()
+                and not any(ord(c) < 32 for c in arg)
                 for arg in enroller
             )
         ):
-            raise ManifestError("invite.room_enroller requires order_writer and a nonempty argv list")
+            raise ManifestError(
+                "invite.room_enroller requires order_writer and a nonempty argv list"
+            )
     if invite.get("send_via") not in ("phantombot-notify", "telegram-api", "manual"):
         raise ManifestError(
             "invite.send_via must be one of phantombot-notify|telegram-api|manual, "
