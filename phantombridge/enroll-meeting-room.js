@@ -29,13 +29,14 @@ function read(target) {
 }
 
 function replace(target, data) {
-  const mode = fs.lstatSync(target).mode & 0o777;
+  const { mode, uid, gid } = fs.lstatSync(target);
   const staging = fs.mkdtempSync(path.join(path.dirname(target), '.room-enrollment-'));
   const temporary = path.join(staging, 'file');
   try {
-    const fd = fs.openSync(temporary, 'wx', mode);
+    const fd = fs.openSync(temporary, 'wx', mode & 0o777);
     try {
-      fs.fchmodSync(fd, mode);
+      if (process.getuid() === 0) fs.fchownSync(fd, uid, gid);
+      fs.fchmodSync(fd, mode & 0o777);
       fs.writeFileSync(fd, data);
       fs.fsyncSync(fd);
     } finally {
@@ -53,9 +54,13 @@ async function enroll(account, room) {
   if (!Object.hasOwn(profiles, account)) throw new Error('Account has no enrollment profile');
   const profile = profiles[account];
   const { persona, department, bridgeConfig, bridgeSecrets, joinRoutes, chatConfig,
-    bridgeUnit, personaUnit, orderLookup } = profile;
+    bridgeUnit, personaUnit, liveRelayNpubsFile, orderLookup } = profile;
   for (const file of [bridgeConfig, bridgeSecrets, joinRoutes, chatConfig, orderLookup?.[0]]) {
     if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('Expected absolute deployment paths');
+  }
+  if (liveRelayNpubsFile !== undefined &&
+      (typeof liveRelayNpubsFile !== 'string' || !path.isAbsolute(liveRelayNpubsFile))) {
+    throw new Error('Expected an absolute live relay registry path');
   }
   if (run(orderLookup[0], [...orderLookup.slice(1), 'room:' + room]).trim() !== department) {
     throw new Error('No verified meeting order for the enrollment project');
@@ -64,18 +69,30 @@ async function enroll(account, room) {
   const lock = '/run/phantombridge-room-enrollment-' + account;
   fs.mkdirSync(lock, { mode: 0o700 });
   let preserveRecovery = false;
-  const backups = ['bridge-config', 'bridge-secrets', 'join-routes', 'chat-config'];
+  const backups = ['bridge-config', 'bridge-secrets', 'join-routes',
+    liveRelayNpubsFile ? 'relay-npubs' : 'chat-config'];
   try {
     const uid = Number(run('/usr/bin/id', ['-u', account]));
     if (!uid) throw new Error('Enrollment requires a non-root persona');
+    if (liveRelayNpubsFile) {
+      const registry = fs.lstatSync(liveRelayNpubsFile);
+      if (!registry.isFile() || registry.uid !== 0 || (registry.mode & 0o022) !== 0) {
+        throw new Error('Expected a root-managed live relay registry');
+      }
+    }
     const chat = (action, input) => run('/usr/sbin/runuser',
       ['-u', account, '--', process.execPath, __filename, action, chatConfig], { input });
-    const old = [read(bridgeConfig), read(bridgeSecrets), read(joinRoutes), chat('--read')];
+    const readRelayConfig = () => liveRelayNpubsFile ? read(liveRelayNpubsFile) : chat('--read');
+    const old = [read(bridgeConfig), read(bridgeSecrets), read(joinRoutes), readRelayConfig()];
     const [bridge, routes, config] = [old[0], old[2], old[3]].map(value => JSON.parse(value));
+    const relayNpubs = liveRelayNpubsFile ? config : config.relay_npubs;
     if (bridge.restrictJoinsToReplyRooms !== true || bridge.mode !== 'jitsi' ||
         Object.keys(bridge.agents || {}).join() !== persona || !Array.isArray(routes.rooms) ||
-        !Array.isArray(config.relay_npubs) || !bridge.nostr?.roomReplySecrets) {
+        !Array.isArray(relayNpubs) || !bridge.nostr?.roomReplySecrets) {
       throw new Error('Expected a dedicated, group-only bridge for the configured persona');
+    }
+    if (liveRelayNpubsFile && relayNpubs.some(npub => typeof npub !== 'string' || nip19.decode(npub).type !== 'npub')) {
+      throw new Error('Expected only npubs in the live relay registry');
     }
     const tokenRef = bridge.httpAdminToken;
     if (typeof tokenRef !== 'string' || !/^env:[A-Z0-9_]+$/.test(tokenRef)) {
@@ -97,7 +114,9 @@ async function enroll(account, room) {
     const known = bridge.nostr.roomReplySecrets[room];
     if (known || Object.hasOwn(bridge.roomAgents, room) || routes.rooms.includes(room)) {
       const secret = known?.startsWith('env:') && secrets[known.slice(4)];
-      const enrolled = secret && config.relay_npubs.includes(nip19.npubEncode(getPublicKey(nip19.decode(secret).data)));
+      const npub = secret && nip19.npubEncode(getPublicKey(nip19.decode(secret).data));
+      const enrolled = npub && (relayNpubs.includes(npub) ||
+        (liveRelayNpubsFile && JSON.parse(chat('--read')).relay_npubs?.includes(npub)));
       const status = await api('/status');
       if (enrolled && routes.rooms.includes(room) && bridge.roomAgents[room]?.join() === persona &&
           status.roomAgents?.[room]?.join() === persona && status.replyRooms?.includes(room) &&
@@ -111,7 +130,7 @@ async function enroll(account, room) {
     bridge.roomAgents[room] = [persona];
     bridge.nostr.roomReplySecrets[room] = 'env:' + variable;
     routes.rooms.push(room);
-    config.relay_npubs.push(nip19.npubEncode(getPublicKey(sk)));
+    relayNpubs.push(nip19.npubEncode(getPublicKey(sk)));
     const json = (object) => JSON.stringify(object, null, 2) + '\n';
     const change = [json(bridge), old[1].trimEnd() + '\n' + variable + '=' + nip19.nsecEncode(sk) + '\n',
       json(routes), json(config)];
@@ -119,11 +138,14 @@ async function enroll(account, room) {
       replace(bridgeConfig, values[0]);
       replace(bridgeSecrets, values[1]);
       replace(joinRoutes, values[2]);
-      chat('--write', values[3]);
+      if (liveRelayNpubsFile) replace(liveRelayNpubsFile, values[3]);
+      else chat('--write', values[3]);
     }
     async function restart() {
       run('/usr/bin/systemctl', ['restart', bridgeUnit]);
-      run('/usr/bin/systemctl', ['--user', '--machine=' + account + '@', 'restart', personaUnit]);
+      if (!liveRelayNpubsFile) {
+        run('/usr/bin/systemctl', ['--user', '--machine=' + account + '@', 'restart', personaUnit]);
+      }
       run('/usr/bin/systemctl', ['--user', '--machine=' + account + '@', 'is-active', '--quiet', personaUnit]);
       for (let attempt = 0; attempt < 20; attempt++) {
         try {
@@ -152,7 +174,7 @@ async function enroll(account, room) {
       throw error;
     }
     if (guarded.state?.jitsi !== true) throw new Error('Could not reserve the idle bridge');
-    if (old[3] !== chat('--read') || old[0] !== read(bridgeConfig) ||
+    if (old[3] !== readRelayConfig() || old[0] !== read(bridgeConfig) ||
         old[1] !== read(bridgeSecrets) || old[2] !== read(joinRoutes)) {
       await api('/pause', resume);
       preserveRecovery = false;

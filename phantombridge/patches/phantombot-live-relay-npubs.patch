@@ -1,0 +1,143 @@
+diff --git a/src/channels/phantomchat/personaStore.ts b/src/channels/phantomchat/personaStore.ts
+--- a/src/channels/phantomchat/personaStore.ts
++++ b/src/channels/phantomchat/personaStore.ts
+@@ -243,6 +243,30 @@
+   return parsed as PhantomchatFileShape;
+ }
+
++/** Refresh the separate room-relay registry after an atomic replacement. */
++export function createLiveRelayLookup(path: string): (hex: string) => boolean {
++  let snapshot: string | undefined;
++  let relayHex = new Set<string>();
++  return (hex: string) => {
++    try {
++      const current = readFileSync(path, "utf8");
++      if (current !== snapshot) {
++        const keys: unknown = JSON.parse(current);
++        if (Array.isArray(keys) && keys.every((key) => typeof key === "string")) {
++          const decoded = decodeAllowedNpubs(keys);
++          if (keys.length === decoded.length) {
++            relayHex = new Set(decoded);
++            snapshot = current;
++          }
++        }
++      }
++    } catch {
++      // Preserve the last valid registry and retry on the next message.
++    }
++    return relayHex.has(hex);
++  };
++}
++
+ /**
+  * Load a persona's phantomchat config from `<agentDir>/phantomchat.json`.
+  * Returns undefined when the file is absent, unparseable, or has no usable
+diff --git a/src/channels/phantomchat/server.ts b/src/channels/phantomchat/server.ts
+--- a/src/channels/phantomchat/server.ts
++++ b/src/channels/phantomchat/server.ts
+@@ -243,6 +243,7 @@
+    * room. An npub in BOTH lists resolves to relay — least privilege wins.
+    */
+   relayHex?: string[];
++  isLiveRelay?: (hex: string) => boolean;
+   /**
+    * TEST SEAM: replace the threat screen used by UNTRUSTED (relay) turns.
+    * Production leaves it undefined and the server builds the real screener via
+@@ -352,6 +353,7 @@
+   // RELAY tier (#400) — bridges. Immutable: TOFU never adds to this set, and
+   // nothing promotes a relay into `allowedSet`.
+   const relaySet = new Set((input.relayHex ?? []).map((h) => h.toLowerCase()));
++  const isRelaySender = (hex: string) => relaySet.has(hex) || input.isLiveRelay?.(hex) === true;
+   // TOFU is armed only when we start with an empty allowlist and tofu is on.
+   let tofuArmed = allowedSet.size === 0 && input.tofu === true;
+
+@@ -403,7 +405,7 @@
+    *  same rule as the roster: nobody else names a group for us. */
+   const noteGroupName = async (msg: ChannelMessage): Promise<void> => {
+     const sender = msg.senderId.toLowerCase();
+-    if (!msg.groupName || !allowedSet.has(sender) || relaySet.has(sender)) return;
++    if (!msg.groupName || !allowedSet.has(sender) || isRelaySender(sender)) return;
+     await ensureProfiles([sender]);
+     if (isBot(sender)) return;
+     groupState.setName(msg.conversationId, msg.groupName.name, msg.groupName.at);
+@@ -421,7 +423,7 @@
+       ? "phantom"
+       : !meta
+         ? "unknown"
+-        : allowedSet.has(hex) && !relaySet.has(hex) ? "principal" : "human";
++        : allowedSet.has(hex) && !isRelaySender(hex) ? "principal" : "human";
+     return { kind, name, fallback };
+   };
+
+@@ -659,7 +661,7 @@
+   const authorize = (msg: ChannelMessage): SenderTier => {
+     const senderHex = msg.senderId;
+     const lowerHex = senderHex.toLowerCase();
+-    if (relaySet.has(lowerHex)) {
++    if (isRelaySender(lowerHex)) {
+       log.info("phantomchat: relay-tier sender — untrusted turn", {
+         persona: input.persona,
+         sender: senderHex.slice(0, 12) + "…",
+@@ -2233,7 +2235,7 @@
+   try {
+     for await (const msg of channel.listen(input.signal)) {
+       if (input.authenticatedCommand && await input.authenticatedCommand.consume("phantomchat", msg,
+-        commandPrincipals.has(msg.senderId.toLowerCase()) && !relaySet.has(msg.senderId.toLowerCase()),
++        commandPrincipals.has(msg.senderId.toLowerCase()) && !isRelaySender(msg.senderId.toLowerCase()),
+         input.signal)) continue;
+       // A group control message carries a name and nothing else: no roster, no
+       // catch-up entry, no turn.
+diff --git a/src/cli/run.ts b/src/cli/run.ts
+--- a/src/cli/run.ts
++++ b/src/cli/run.ts
+@@ -32,6 +32,7 @@
+   cacheRelaysForPersona,
+   recordTrustedNpub,
+   recordGreeted,
++  createLiveRelayLookup,
+ } from "../channels/phantomchat/personaStore.ts";
+ import {
+   resolvePersonaGreeting,
+@@ -1485,6 +1486,9 @@
+             secretKey: identity.secretKey,
+             allowedHex,
+             relayHex,
++            isLiveRelay: process.env.PHANTOMCHAT_LIVE_RELAY_NPUBS_FILE
++              ? createLiveRelayLookup(process.env.PHANTOMCHAT_LIVE_RELAY_NPUBS_FILE)
++              : undefined,
+             groupPersonaNames,
+             siblingBotHex,
+             // Auto bot-detection + name resolution: the server fetches members'
+diff --git a/tests/channels-phantomchat-personaStore.test.ts b/tests/channels-phantomchat-personaStore.test.ts
+--- a/tests/channels-phantomchat-personaStore.test.ts
++++ b/tests/channels-phantomchat-personaStore.test.ts
+@@ -12,6 +12,7 @@
+ import { DEFAULT_PHANTOMCHAT_RELAYS, type Config } from "../src/config.ts";
+ import {
+   cacheRelaysForPersona,
++  createLiveRelayLookup,
+   listPhantomchatPersonas,
+   loadPhantomchatPersonaConfig,
+   phantomchatConfigPath,
+@@ -31,6 +32,21 @@
+
+ afterEach(async () => {
+   await rm(workdir, { recursive: true, force: true });
++});
++
++test("room relay registry accepts new keys and rolls back without restarting", async () => {
++  const path = join(workdir, "room-relays.json");
++  const { npub } = generateIdentity();
++  const hex = decodeNpubToHex(npub);
++  const isRelay = createLiveRelayLookup(path);
++  await writeFile(path, "[]");
++  expect(isRelay(hex)).toBe(false);
++  await writeFile(path, JSON.stringify([npub]));
++  expect(isRelay(hex)).toBe(true);
++  await writeFile(path, "[");
++  expect(isRelay(hex)).toBe(true);
++  await writeFile(path, "[]");
++  expect(isRelay(hex)).toBe(false);
+ });
+
+ describe("save/load round-trip", () => {
