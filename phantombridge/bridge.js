@@ -2744,8 +2744,7 @@ if (JITSI_MODE) {
           const moderators = roomModerators.get(room);
           const item = mucUser?.getChild('item');
           if (!stanza.attrs.type && item?.attrs.role === 'moderator' && moderators) {
-            const jid = item.attrs.jid?.split('/')[0];
-            if (!moderators.has(nick) || moderators.get(nick).jid !== jid) moderators.set(nick, {jid});
+            if (!moderators.has(nick)) moderators.set(nick, {});
           }
           else if (stanza.attrs.type === 'unavailable' || item) moderators?.delete(nick);
         }
@@ -2782,7 +2781,6 @@ if (JITSI_MODE) {
           const conversation = conversationPresenter?.start(text, persona =>
             moderator && roomModerators.get(room)?.get(nick) === moderator && canPresent(persona, roomPresenter.shared), {
             dedicated: roomPresenter.shared ? undefined : CONFIG.roomPresenter.persona,
-            requester: () => moderator?.jid,
             perform: (persona, plan, authorize) => roomPresenter.applyPlan(room, persona, plan, authorize),
           });
           const started = conversation || roomPresenter.start(room, text, canPresent);

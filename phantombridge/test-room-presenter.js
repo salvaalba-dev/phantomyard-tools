@@ -14,16 +14,15 @@ const {createConversationPresenter, parsePresentationPlan} = require('./presente
 async function checkConversationPresenter() {
   const socket = path.resolve('planner.sock');
   let allowed = true;
-  let requester = 'organizer@auth.example.net';
   let calls = 0;
   let plan = {action: 'drive', target: 'Workshop agenda.pdf'};
-  const controller = createConversationPresenter({first: {socket, driveRequesters: [requester]}},
+  const controller = createConversationPresenter({first: {socket, moderatorDelegatesDrive: true}},
     new Set(['first', 'second']), async (target, text) => {
       assert.equal(target, socket);
       assert.match(text, /workshop|example\.com/i);
       return plan;
     });
-  const options = {requester: () => requester, perform: async (name, action, authorize) => {
+  const options = {perform: async (name, action, authorize) => {
     calls++;
     assert.equal(name, 'first');
     assert.ok(authorize());
@@ -32,8 +31,8 @@ async function checkConversationPresenter() {
   assert.equal(controller.start('show the workshop agenda', () => allowed, options), null);
   const driveRequest = 'First, please show Workshop agenda.pdf';
   assert.deepEqual(await controller.start(driveRequest, () => allowed, options), plan);
-  requester = 'guest@example.net';
-  assert.deepEqual(await controller.start(driveRequest, () => allowed, options), {denied: true});
+  const webOnly = createConversationPresenter({first: {socket}}, new Set(['first']), async () => plan);
+  assert.deepEqual(await webOnly.start(driveRequest, () => allowed, options), {denied: true});
   allowed = false;
   assert.deepEqual(await controller.start('First, show the workshop agenda', () => allowed, options), {pass: true});
   allowed = true;
