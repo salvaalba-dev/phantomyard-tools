@@ -23,6 +23,38 @@ def cli() -> None:
     """PhantomMeet — agnostic meeting capabilities for PhantomOrg personas."""
 
 
+@cli.command("upload-media")
+@click.option("--endpoint", required=True, help="HTTPS presenter upload endpoint.")
+@click.option(
+    "--room", required=True, help="Room name from the verified meeting order."
+)
+@click.option("--persona", required=True)
+@click.option("--type", "kind", type=click.Choice(["pdf", "video"]), required=True)
+@click.option("--alias", required=True)
+@click.argument("file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def upload_presenter_media(
+    endpoint: str, room: str, persona: str, kind: str, alias: str, file: Path
+) -> None:
+    """Upload a local file with a scoped PHANTOMMEET_UPLOAD_TOKEN."""
+    import http.client
+
+    from .media_upload import upload_media
+
+    try:
+        upload_media(
+            endpoint,
+            os.getenv("PHANTOMMEET_UPLOAD_TOKEN", ""),
+            room,
+            persona,
+            kind,
+            alias,
+            file,
+        )
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Registered {kind} {alias} for {persona}")
+
+
 @cli.command()
 @click.option(
     "--manifest",
