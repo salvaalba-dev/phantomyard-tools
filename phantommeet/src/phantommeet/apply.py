@@ -372,6 +372,19 @@ def _persona_context(persona_id: str, manifest: dict[str, Any]) -> dict[str, Any
     # Generic fallback for any other brace token, e.g. custom conventions.
     room_example = re.sub(r"\{[^}]*\}", "x", room_example)
 
+    invite = manifest.get("invite", {})
+    legacy = invite.get("legacy_scheduled_orders", {})
+    legacy_route = legacy.get("routes", {}).get(persona_id)
+    if legacy_route is not None:
+        invite = {
+            **invite,
+            **legacy_route,
+            "org_file": legacy_route.get("org_file", invite.get("org_file")) or "",
+            "order_writer": [*legacy["order_writer"], "--legacy-scheduled-order"],
+            "scheduled_access_origin": legacy["scheduled_access_origin"],
+            "single_link": False,
+        }
+
     return {
         "org": manifest["org"],
         "version": manifest.get("version", "?"),
@@ -387,7 +400,12 @@ def _persona_context(persona_id: str, manifest: dict[str, Any]) -> dict[str, Any
         "naming": naming,
         "room_example": room_example,
         "language": lang,
-        "invite": manifest.get("invite", {}),
+        "invite": invite,
+        "legacy_scheduled_order": legacy_route is not None,
+        "fixed_invite_department": (legacy_route or {}).get("fixed_department", ""),
+        "invite_request_resolver": (legacy_route or {}).get(
+            "request_resolver", ["python3", "-m", "phantommeet.request_defaults"]
+        ),
         "rooms": rooms,
         "roles": manifest.get("roles", {}),
         "storage": manifest.get("storage", {}),
@@ -805,6 +823,18 @@ def render_tool_content(
     return pkg_tool.read_text(encoding="utf-8")
 
 
+def tool_specs_for(manifest: dict[str, Any], persona_id: str) -> list:
+    """Return the same persona-specific tool specs for apply and check-infra."""
+    tools = list(manifest.get("tools", []) or [])
+    invite = manifest.get("invite", {}) or {}
+    if invite.get("tool") and persona_id in (invite.get("roles") or []):
+        tool = invite["tool"]
+        if persona_id in invite.get("legacy_scheduled_orders", {}).get("routes", {}):
+            tool = {**tool, "template": "tools/meeting-invite.sh.j2"}
+        tools.append(tool)
+    return tools
+
+
 def install_tools(
     manifest: dict[str, Any],
     persona_dir: Path,
@@ -832,19 +862,7 @@ def install_tools(
     changes: list[Change] = []
     writes: list[_PendingWrite] = []
     lang = manifest["language"]
-    tool_specs = list(manifest.get("tools", []) or [])
-
-    invite = manifest.get("invite", {}) or {}
-    if invite.get("tool"):
-        # Only personas granted scheduling may hold the invite tool.
-        invite_roles = set(invite.get("roles", []) or [])
-        if persona_id in invite_roles:
-            tool_specs.append(invite["tool"])
-
-    if not tool_specs:
-        return changes, writes
-
-    for spec in tool_specs:
+    for spec in tool_specs_for(manifest, persona_id):
         if isinstance(spec, str):
             dest = Path(spec)
             template_name = None

@@ -4,7 +4,19 @@
 > `<!-- phantommeet:start/end -->` markers is regenerated on re-apply;
 > anything you add outside the markers is preserved.
 
-{% if invite.scheduled_access_origin | default('') %}
+{% if invite.single_link | default(false) %}
+## Meeting invitation
+
+Run `tools/meeting-invite.sh --fields` for the supported inputs and defaults.
+Convert clear dates and times to ISO 8601. Pass the meeting fields as JSON on
+standard input and pass the request ID and sender identity from the authenticated
+runtime envelope. Only use the tool for a verified direct request.
+If the tool returns `needs_input`, ask for the listed fields together.
+When it returns `created`, give the requester the confirmed details, shared
+link and email draft. The requester reviews and sends the email. If the
+authenticated response includes `moderator_access.private_link`, keep it
+separate in that same private reply. The draft carries the common link.
+{% elif invite.scheduled_access_origin | default('') %}
 ## Scheduled access
 
 Ask for the end time if it was not supplied. Pass start and end with explicit
@@ -16,7 +28,7 @@ the current verified conversation. Never invent a Jitsi URL or include the
 host link in a group announcement.
 {% endif %}
 
-{% if invite.order_writer | default([]) %}
+{% if invite.order_writer | default([]) and not invite.single_link | default(false) %}
 ## Explicit meeting orders (required)
 
 Before convening, resolve a concrete requester and department. Explicit values
@@ -181,10 +193,14 @@ organization's source of truth):
 - Contact each recipient through the channel they have defined (if they have
   an npub, Nostr may be used; otherwise Telegram/email).
 
+{% if invite.single_link | default(false) %}
+For this invitation tool, return the email draft to the verified requester.
+{% else %}
 Meeting **invitations** are sent with `phantombot notify`, which
 **broadcasts** the message to every authorized owner on every configured
 channel — there is no targeted per-recipient delivery (no coordination group,
 no individual DM).
+{% endif %}
 
 ## Escalating meeting requests
 
@@ -197,6 +213,7 @@ To escalate, send the bridge a DM **starting with `@`**:
 Example:
 `@pepa Meeting request: org-wide AU assembly, 2026-08-14 17:00, topic general assembly, participants everyone.`
 
+{% if not invite.single_link | default(false) %}
 ## Before acting: check the request
 
 Before scheduling or escalating, **pre-format** the received request. Humans
@@ -217,6 +234,7 @@ missing, and only ask when it is impossible or contradictory.
 **Golden rule**: if a variable is missing → default. If it is ambiguous or
 contradictory → quick question (with options). If it is clear → act.
 Asking is the exception, not the rule.
+{% endif %}
 
 ## Permissions
 

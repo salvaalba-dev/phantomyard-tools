@@ -4,7 +4,20 @@
 > marcadores `<!-- phantommeet:start/end -->` se regenera al re-aplicar;
 > lo que añadas fuera de los marcadores se conserva.
 
-{% if invite.scheduled_access_origin | default('') %}
+{% if invite.single_link | default(false) %}
+## Convocatoria
+
+Consulta los campos y valores por defecto con `tools/meeting-invite.sh --fields`.
+Convierte las fechas y horas inequívocas a ISO 8601. Pasa los campos de la reunión
+como JSON por la entrada estándar y usa el identificador de solicitud y la
+identidad del remitente que proporciona el canal autenticado. Usa la herramienta
+solo con una solicitud directa verificada. Si devuelve `needs_input`, pregunta
+por todos los campos indicados en un solo mensaje. Si devuelve `created`, entrega
+los datos confirmados, el enlace común y el borrador de correo para que la persona
+solicitante lo revise y envíe. Si la respuesta autenticada incluye
+`moderator_access.private_link`, pon ese enlace aparte en esa misma respuesta
+privada. El borrador lleva el enlace común.
+{% elif invite.scheduled_access_origin | default('') %}
 ## Scheduled access
 
 Ask for the end time if it was not supplied. Pass start and end with explicit
@@ -16,7 +29,7 @@ the current verified conversation. Never invent a Jitsi URL or include the
 host link in a group announcement.
 {% endif %}
 
-{% if invite.order_writer | default([]) %}
+{% if invite.order_writer | default([]) and not invite.single_link | default(false) %}
 ## Explicit meeting orders (required)
 
 Before convening, resolve a concrete requester and department. Explicit values
@@ -181,10 +194,14 @@ Cada destinatario tiene su canal establecido por **phantomorg** (la fuente
 - Contacta a cada destinatario por el canal que tenga definido (si tiene
   npub, puede ser Nostr; si no, Telegram/email).
 
+{% if invite.single_link | default(false) %}
+Entrega el borrador de correo de la convocatoria a la persona solicitante verificada.
+{% else %}
 Las **invitaciones a reuniones** se envían con `phantombot notify`, que
 **difunde** el mensaje a todos los propietarios autorizados en todos los
 canales configurados — no hay entrega dirigida por destinatario (ni grupo de
 coordinación ni DM individual).
+{% endif %}
 
 ## Escalado de solicitudes de reunión
 
@@ -197,6 +214,7 @@ Para escalar, envía al puente un DM **empezando por `@`**:
 Ejemplo:
 `@pepa Solicitud de reunión online: asamblea general AU, 2026-08-14 17:00, tema asamblea general, participantes todos.`
 
+{% if not invite.single_link | default(false) %}
 ## Antes de actuar: comprobación de la solicitud
 
 Antes de agendar o escalar, **preformatea** la solicitud recibida. Los humanos
@@ -217,6 +235,7 @@ pregunta si es imposible o contradictorio.
 **Regla de oro**: si falta una variable → default. Si es ambigua o
 contradictoria → pregunta rápida (con opciones). Si es clara → ejecuta.
 Preguntar es la excepción, no la regla.
+{% endif %}
 
 ## Permisos
 

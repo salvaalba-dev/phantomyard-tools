@@ -15,6 +15,7 @@ from . import __version__
 from .apply import apply_manifest, unapply_manifest
 from .derive import derive_manifest as _derive_manifest
 from .infra import run_checks
+from .invitation import FIELDS as INVITATION_FIELDS
 from .manifest import ManifestError, load_manifest
 from .order_delegate import _read_operator_file
 from .org_routes import derive_routes
@@ -24,6 +25,12 @@ from .org_routes import derive_routes
 @click.version_option(__version__, prog_name="phantommeet")
 def cli() -> None:
     """PhantomMeet — agnostic meeting capabilities for PhantomOrg personas."""
+
+
+@cli.command("invitation-fields")
+def invitation_fields():
+    """List the JSON invitation fields and their defaults."""
+    click.echo(json.dumps({"version": 1, "fields": INVITATION_FIELDS}, indent=2))
 
 
 @cli.command("derive-routes")

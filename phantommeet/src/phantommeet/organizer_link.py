@@ -18,7 +18,7 @@ HOST = re.compile(
     r"(?P<name>[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::(?P<port>[1-9][0-9]{0,4}))?"
 )
 ISSUER = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-CHANNEL_FIELDS = {"telegram": "telegram_user_id", "nostr": "npub"}
+CHANNEL_FIELDS = {"telegram": "telegram_user_id", "nostr": "npub", "email": "email"}
 LIFETIME = 600
 
 
@@ -55,7 +55,8 @@ def organizer_link(org, evidence, *, host, issuer, key, now, closes=None):
         for human in org.get("humans", [])
         if human.get(field) is not None
         and not isinstance(human[field], bool)
-        and str(human[field]) == sender
+        and (str(human[field]).casefold() if channel == "email" else str(human[field]))
+        == sender
     ]
     if (
         len(humans) != 1
@@ -65,6 +66,26 @@ def organizer_link(org, evidence, *, host, issuer, key, now, closes=None):
         or sum(human.get("id") == organizer for human in org["humans"]) != 1
     ):
         raise ValueError("Organizer does not match the verified room order")
+    return sign_moderator(
+        room, organizer, host=host, issuer=issuer, key=key, now=now, closes=closes
+    )
+
+
+def sign_moderator(room, organizer, *, host, issuer, key, now, closes=None):
+    """Issue a room token after an authenticated caller has checked its moderator."""
+    endpoint = HOST.fullmatch(host)
+    if (
+        not ROOM.fullmatch(room)
+        or not organizer
+        or not endpoint
+        or (
+            endpoint["port"]
+            and (endpoint["port"] == "443" or int(endpoint["port"]) > 65535)
+        )
+        or not ISSUER.fullmatch(issuer)
+        or len(key) < 32
+    ):
+        raise ValueError("Invalid moderator signing inputs")
     opaque = hmac.new(
         key, f"phantommeet-organizer-v1\n{room}\n{organizer}".encode(), hashlib.sha256
     ).hexdigest()

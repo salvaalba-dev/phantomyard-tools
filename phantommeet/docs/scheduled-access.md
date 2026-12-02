@@ -72,6 +72,54 @@ without a Telegram route can continue using its existing verified command
 channel; it needs a corresponding browser-to-channel adapter to offer a host
 button in that channel.
 
+## Reapplying existing scheduled-order routes
+
+For personas that still use the flag-based `meeting-invite.sh` interface, keep
+their route options in the base manifest used for derive and apply. Use the same
+fixed delegate launcher for scheduled orders. List only personas that already
+have a legacy route in the trusted writer settings.
+
+```yaml
+invite:
+  tool:
+    template: tools/meeting-invite.sh.j2
+    dest: tools/meeting-invite.sh
+    chmod: 0o755
+  roles: [office, project]
+  legacy_scheduled_orders:
+    scheduled_access_origin: https://access.example.test
+    order_writer: [/usr/bin/sudo, -n, /opt/phantommeet/delegate]
+    routes:
+      office:
+        org_file: /etc/phantommeet/public-org.yaml
+        request_resolver: [/opt/example/python3, -m, phantommeet.request_defaults]
+      project:
+        org_file: null
+        fixed_department: demonstration-project
+        room_enroller: [/opt/example/enroll-room]
+```
+
+The `roles` list still controls tool installation. Apply adds
+`--legacy-scheduled-order` to the launcher only for the listed routes, including
+when other personas use `invite.single_link`. An office route without a fixed
+department uses the existing resolver or an explicit department. Set
+`request_resolver` to an operator-owned argv when the requester resolver is
+installed outside the persona's Python environment. A project route with a
+fixed department rejects a different explicit destination. Set `org_file` to
+`null` to require an explicit requester and disable the inherited resolver.
+`--dry-run` checks the same route and calendar through `--check-only`.
+`--order-only` returns the verified order and its entry links without invoking
+the notification or enrollment commands.
+
+The operator-owned writer settings must retain `allowConcurrentMeetings: 0`,
+the existing `legacyInvitation` policy entry, and `legacyScheduledWriter`
+(`credentialsFile` and `subject`) for each opted-in listener. The delegate checks
+the existing PhantomOrg identity and department catalog and runs the order
+writer under the caller’s Unix account with its configured Workspace identity.
+The deployment’s sudo rule for those accounts should allow the fixed launcher
+only with the `--legacy-scheduled-order` argument prefix. Keep credential
+contents and the trusted writer settings outside the persona manifest.
+
 ## Deriving routes from PhantomOrg
 
 Publish the roles that can convene meetings in their own departments in the

@@ -59,6 +59,7 @@ from .apply import (
     _render_kb_body,
     parse_tool_mode,
     render_tool_content,
+    tool_specs_for,
 )
 from .manifest import access_for
 
@@ -494,11 +495,7 @@ def check_persona_state(
 
     # 5) Manifest-declared tools must be installed (and match their rendered
     # content). A stale or missing tool reports as a failure.
-    tools = list(manifest.get("tools", []) or [])
-    invite = manifest.get("invite", {}) or {}
-    if invite.get("tool") and persona_id in set(invite.get("roles", []) or []):
-        tools.append(invite["tool"])
-    for spec in tools:
+    for spec in tool_specs_for(manifest, persona_id):
         dest = Path(spec["dest"]) if isinstance(spec, dict) else Path(spec)
         tool_dest = persona_dir / dest
         if not tool_dest.exists():
