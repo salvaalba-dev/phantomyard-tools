@@ -69,3 +69,21 @@ def test_link_binds_phantomorg_human_without_exposing_channel_identity():
 def test_link_rejects_mismatched_sender_and_room(overrides):
     with pytest.raises(ValueError):
         organizer_link(ORG, dict(EVIDENCE, **overrides), **CONFIG)
+
+
+def test_link_preserves_https_port_but_signs_only_the_jitsi_domain():
+    url = urlsplit(
+        organizer_link(ORG, EVIDENCE, **dict(CONFIG, host="meet.example.test:8791"))
+    )
+    assert url.port == 8791
+    _, payload, _ = parse_qs(url.query)["jwt"][0].split(".")
+    assert json.loads(decode(payload))["sub"] == "meet.example.test"
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["meet.example.test:0443", "meet.example.test:443", "meet.example.test:65536"],
+)
+def test_link_rejects_invalid_or_noncanonical_ports(host):
+    with pytest.raises(ValueError):
+        organizer_link(ORG, EVIDENCE, **dict(CONFIG, host=host))

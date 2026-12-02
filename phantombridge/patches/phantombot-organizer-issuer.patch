@@ -106,7 +106,7 @@ diff --git a/src/channels/core/organizerStartup.ts b/src/channels/core/organizer
 new file mode 100644
 --- /dev/null
 +++ b/src/channels/core/organizerStartup.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,94 @@
 +/** Fixed routes for the organizer issuer. Never accepts an agent tool call. */
 +import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 +import { request } from "node:http";
@@ -147,7 +147,8 @@ new file mode 100644
 +    return routes.filter(route => {
 +      if (!Number.isSafeInteger(route?.uid) || route.uid <= 0 ||
 +          typeof route.persona !== "string" || !/^[a-z0-9_-]{1,48}$/.test(route.persona) ||
-+          typeof route.origin !== "string" || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(route.origin))
++          typeof route.origin !== "string" || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[1-9][0-9]{0,4})?$/.test(route.origin) ||
++          new URL(route.origin).origin !== route.origin)
 +        throw new Error("Invalid organizer link route");
 +      return route.uid === uid;
 +    });

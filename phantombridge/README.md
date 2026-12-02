@@ -346,6 +346,9 @@ Apply `patches/phantombot-organizer-issuer.patch` to the compatible native
 listener. A root-owned, non-writable `/etc/phantommeet/host-link-routes.json`
 opts in each listener with a JSON array of records such as
 `{"uid":1500,"persona":"alma","origin":"https://meet.example.org"}`.
+Use an explicit non-default HTTPS port in both `origin` and the issuer's
+`host` when hosting an isolated instance on a separate port. The JWT
+subject is the Jitsi domain without the port.
 The verified human requests `/jitsihost <room>` in the same private
 Telegram or Nostr channel where they ordered the room. The listener
 uses the native sender envelope and sends the short-lived link privately
