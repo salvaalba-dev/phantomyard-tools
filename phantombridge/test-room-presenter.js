@@ -29,6 +29,18 @@ async function checkOrganizerSession() {
     assert.equal(organizerVerificationRequired(undefined)(room), false);
     assert.throws(() => organizerVerificationRequired({keyFile, rooms: ['test-*']}));
     assert.throws(() => organizerVerificationRequired({keyFile, rooms: []}));
+    if (process.getuid?.() === 0) {
+      const issuedRoomsDirectory = path.join(tmp, 'issued');
+      await fs.mkdir(issuedRoomsDirectory, {mode: 0o755});
+      const issued = organizerVerificationRequired({keyFile, issuedRoomsDirectory, rooms: ['pilot']});
+      assert.equal(issued('pilot'), true);
+      assert.equal(issued(room), false);
+      await fs.writeFile(path.join(issuedRoomsDirectory, room), '');
+      assert.equal(issued(room), true);
+      assert.equal(issued('another-room'), false);
+      await fs.rename(issuedRoomsDirectory, issuedRoomsDirectory + '-moved');
+      assert.equal(issued('another-room'), true);
+    }
     const endpoint = room + '@conference.example.test/endpoint';
     const jid = 'session@meet.example.test/connection';
     const identity = 'b'.repeat(64);
