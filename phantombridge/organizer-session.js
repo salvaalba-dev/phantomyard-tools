@@ -33,14 +33,28 @@ function organizerVerifier(config) {
 
 function organizerVerificationRequired(config) {
   if (!config) return () => false;
-  const {rooms} = config;
-  if (rooms === undefined) return () => true;
-  if (!Array.isArray(rooms) || rooms.length === 0 || rooms.some(room =>
-    typeof room !== 'string' || !ROOM.test(room))) {
+  const {rooms, issuedRoomsDirectory} = config;
+  if (rooms === undefined && issuedRoomsDirectory === undefined) return () => true;
+  if (rooms !== undefined && (!Array.isArray(rooms) || rooms.length === 0 || rooms.some(room =>
+    typeof room !== 'string' || !ROOM.test(room)))) {
     throw new Error('Expected exact organizer verification room names');
   }
   const protectedRooms = new Set(rooms);
-  return room => protectedRooms.has(room);
+  if (issuedRoomsDirectory === undefined) return room => protectedRooms.has(room);
+  if (!path.isAbsolute(issuedRoomsDirectory)) throw new Error('Expected absolute issued rooms directory');
+  const handle = fs.lstatSync(issuedRoomsDirectory);
+  const protectedDirectory = info => info.isDirectory() && info.uid === 0 && !(info.mode & 0o022);
+  if (!protectedDirectory(handle)) throw new Error('Expected an operator-owned issued rooms directory');
+  return room => {
+    if (protectedRooms.has(room) || !ROOM.test(room)) return true;
+    try {
+      const current = fs.lstatSync(issuedRoomsDirectory);
+      if (!protectedDirectory(current) || current.dev !== handle.dev || current.ino !== handle.ino) return true;
+      return fs.lstatSync(path.join(issuedRoomsDirectory, room), {throwIfNoEntry: false}) !== undefined;
+    } catch {
+      return true;
+    }
+  };
 }
 
 module.exports = {NS, organizerVerifier, organizerMac, organizerVerificationRequired};

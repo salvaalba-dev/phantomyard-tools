@@ -344,12 +344,25 @@ The organizer bridge option is disabled by default. During a staged
 rollout, set `rooms` under `organizerIdentity` to a nonempty list of
 exact room names where the Jitsi endpoint already stamps organizer
 presence. Other rooms keep their existing presentation permissions.
-Omitting `rooms` requires the attestation in every managed room.
+For routine operation, set `issuedRoomsDirectory` to the same absolute,
+root-owned path in the issuer and in `organizerIdentity`. The bridge
+needs directory search access. The issuer creates an empty marker for a
+room after it has verified the organizer and before releasing a link.
+From that point on, the room requires a current attestation. The directory
+persists across restarts and contains room names only. Existing rooms without
+a marker retain their current permissions unless explicitly listed in
+`rooms`. Use a separate directory per Jitsi instance and keep the path
+and its parents protected from participant and listener writes. With
+neither setting, the attestation is required in every managed room.
 
 Apply `patches/phantombot-organizer-issuer.patch` to the compatible native
 listener. A root-owned, non-writable `/etc/phantommeet/host-link-routes.json`
-opts in each listener with a JSON array of records such as
-`{"uid":1500,"persona":"alma","origin":"https://meet.example.org"}`.
+opts in each listener. Render this file from the issuer configuration with
+`python3 -m phantommeet.organizer_issuer --config <protected-json> --render-routes`
+and install the output atomically with mode `0644`. Add each provisioned
+persona and its Unix account once, in the issuer configuration. Grant
+the account access to the organizer socket, then reload the issuer and
+restart that person's native listener to register the command.
 Use an explicit non-default HTTPS port in both `origin` and the issuer's
 `host` when hosting an isolated instance on a separate port. The JWT
 subject is the Jitsi domain without the port.
@@ -363,7 +376,9 @@ as a root systemd service with a socket unit listening at
 `/run/phantommeet-organizer/issuer.sock`. Keep the parent directory
 root-owned and non-writable by other users. Grant socket access only to
 the opted-in listeners using `SocketMode=0660` and a dedicated
-`SocketGroup`. The JSON includes `host`, `issuer`, `keyFile`, `orgFile`,
+`SocketGroup`. When the issuer service uses `ProtectSystem=strict`, allow
+writes only to its issued rooms directory using `ReadWritePaths`.
+The JSON includes `host`, `issuer`, `keyFile`, `orgFile`,
 `orderLookup` (an absolute argv prefix) and `listeners` (UID keys with
 `account` and `persona` values). The issuer checks the Unix peer against
 the configured user's `phantombot.service` main process, loads the
@@ -374,6 +389,12 @@ Keep the configuration, key, and lookup code protected from listener
 writes. Keep links out of group invitations, logs, browser referrers,
 and request access logs. Validate the full flow on an isolated Jitsi
 deployment before enabling the shared bridge.
+
+The order lookup is organization-specific. Use any adapter that validates
+the exact order and returns `room`, the PhantomOrg human ID as `requester`,
+and the executing persona as `ordered_by`. Use no per-room allowlist in
+that adapter for standard operation. The issuer still rejects a request
+addressed to a different persona or sent from a different verified human.
 
 #### Shared bridge
 

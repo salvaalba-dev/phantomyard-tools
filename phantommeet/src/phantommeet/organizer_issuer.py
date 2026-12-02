@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import stat
 import struct
 import subprocess  # nosec B404
 import time
@@ -13,11 +14,66 @@ from pathlib import Path
 
 import yaml
 
-from .organizer_link import ROOM, organizer_link
+from .organizer_link import HOST, ROOM, organizer_link
+
+ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,62}")
+PERSONA = re.compile(r"[a-z0-9_-]{1,48}")
+
+
+def native_routes(config):
+    endpoint = HOST.fullmatch(config["host"])
+    if not endpoint or (
+        endpoint["port"]
+        and (endpoint["port"] == "443" or int(endpoint["port"]) > 65535)
+    ):
+        raise ValueError("Expected a canonical HTTPS Jitsi endpoint")
+    listeners = config["listeners"]
+    if not isinstance(listeners, dict) or not 1 <= len(listeners) <= 32:
+        raise ValueError("Expected between 1 and 32 organizer listeners")
+    routes = []
+    accounts, personas = set(), set()
+    for uid, principal in listeners.items():
+        account, persona = principal["account"], principal["persona"]
+        if (
+            not re.fullmatch(r"[1-9][0-9]{0,9}", uid)
+            or int(uid) >= 2**32 - 1
+            or not ACCOUNT.fullmatch(account)
+            or not PERSONA.fullmatch(persona)
+            or account in accounts
+            or persona in personas
+        ):
+            raise ValueError("Invalid or duplicate organizer listener")
+        accounts.add(account)
+        personas.add(persona)
+        routes.append(
+            {"uid": int(uid), "persona": persona, "origin": f"https://{config['host']}"}
+        )
+    return routes
+
+
+def record_issued_room(directory, room):
+    path = Path(directory)
+    info = path.lstat()
+    if (
+        not path.is_absolute()
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != 0
+        or info.st_mode & 0o022
+    ):
+        raise ValueError("Expected an operator-owned issued rooms directory")
+    marker = path / room
+    try:
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        info = marker.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("Invalid issued room marker") from None
+    else:
+        os.close(fd)
 
 
 def listener_pid(account):
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,62}", account):
+    if not ACCOUNT.fullmatch(account):
         raise ValueError("Invalid issuer account")
     # Both the executable and the queried unit are fixed. The account is validated above.
     return int(
@@ -81,7 +137,7 @@ def proof_link(
     if len(organizer_ids) != 1:
         raise ValueError("Room order must identify exactly one PhantomOrg organizer")
     key = Path(config["keyFile"]).read_bytes().strip()
-    return organizer_link(
+    link = organizer_link(
         org,
         {
             "room": room,
@@ -94,6 +150,9 @@ def proof_link(
         key=key,
         now=now,
     )
+    if "issuedRoomsDirectory" in config:
+        record_issued_room(config["issuedRoomsDirectory"], room)
+    return link
 
 
 class IssuerHandler(http.server.BaseHTTPRequestHandler):
@@ -138,11 +197,18 @@ class IssuerHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    import pwd
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--render-routes", action="store_true")
     args = parser.parse_args()
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    routes = native_routes(config)
+    if args.render_routes:
+        print(json.dumps(routes))
+        return
+
+    import pwd
+
     if (
         os.environ.get("LISTEN_PID") != str(os.getpid())
         or os.environ.get("LISTEN_FDS") != "1"
@@ -150,7 +216,6 @@ def main():
         raise SystemExit("Expected a systemd-activated organizer socket")
     if os.getuid() != 0:
         raise SystemExit("Expected the system organizer issuer")
-    config = json.loads(args.config.read_text(encoding="utf-8"))
     for uid, principal in config["listeners"].items():
         if int(uid) <= 0 or int(uid) != pwd.getpwnam(principal["account"]).pw_uid:
             raise SystemExit("Invalid organizer issuer account mapping")
