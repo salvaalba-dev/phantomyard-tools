@@ -26,8 +26,9 @@ local function stamp(event)
     if type(identity) ~= "string" or #identity ~= 64 or not identity:match("^[0-9a-f]+$")
         or type(expires) ~= "number" or expires % 1 ~= 0 or expires <= now or expires > now + 600
         or session.full_jid ~= stanza.attr.from then return; end
-    local data = table.concat({ns, stanza.attr.to, session.full_jid, identity, tostring(expires)}, "\n");
-    stanza:tag("organizer", {xmlns = ns, identity = identity, exp = tostring(expires),
+    local expiry = string.format("%.0f", expires);
+    local data = table.concat({ns, stanza.attr.to, session.full_jid, identity, expiry}, "\n");
+    stanza:tag("organizer", {xmlns = ns, identity = identity, exp = expiry,
         mac = hmac(key, data, true)}):up();
 end
 
