@@ -100,6 +100,25 @@ department, or explicitly authorized in that listener entry. The order
 records a canonical identity. The separate host-link issuer checks that the
 authenticated channel sender matches that identity before issuing a link.
 
+Use an operator-owned `requesterGrants` list for an explicit cross-department
+mandate tied to a person's current office. Put the grant on the listener
+that convenes the meeting. Each entry requires the exact canonical human
+`requester`, the current human `role` as recorded in PhantomOrg, and the
+destination `department`. For example:
+
+```json
+{
+  "persona": "finance-coordinator",
+  "requesterGrants": [
+    {"requester": "board-chair", "role": "Board Chair", "department": "finance"}
+  ]
+}
+```
+
+Changing the recorded office invalidates the grant. The listener must still
+belong to the destination and the requester must still have a registered
+channel identity. Keep installation-specific grants in operator configuration.
+
 Grant the launcher only to personas already authorized to convene meetings.
 Support personas keep using the escalation route in their meeting protocol.
 The responsible persona records the original verified human and destination

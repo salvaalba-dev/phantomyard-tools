@@ -1,4 +1,5 @@
 import sys
+from copy import deepcopy
 
 import pytest
 
@@ -59,3 +60,31 @@ def test_delegate_uses_current_department_and_canonical_requester():
 def test_delegate_rejects_out_of_scope_requests(uid, changes):
     with pytest.raises(ValueError):
         writer_argv(CONFIG, ORG, uid, dict(ORDER, **changes))
+
+
+def test_office_grant_requires_the_exact_verified_person_role_and_department():
+    org = deepcopy(ORG)
+    chair = org["humans"][2]
+    chair["role"] = "Board Chair"
+    org["humans"].append(dict(chair, id="other-chair", telegram_user_id=13))
+    config = deepcopy(CONFIG)
+    grant = {"requester": "stranger", "role": "Board Chair", "department": "operations"}
+    config["listeners"]["1500"]["requesterGrants"] = [grant]
+    order = dict(ORDER, requester="Stranger")
+    assert "--requester=stranger" in writer_argv(config, org, 1500, order)
+    with pytest.raises(ValueError):
+        writer_argv(config, org, 1500, dict(order, requester="other-chair"))
+    org["roles"][0]["department"] = "finance"
+    with pytest.raises(ValueError):
+        writer_argv(config, org, 1500, dict(order, department="finance"))
+    org["roles"][0]["department"] = "operations"
+    chair["role"] = "Former Chair"
+    with pytest.raises(ValueError):
+        writer_argv(config, org, 1500, order)
+    chair["role"] = "Board Chair"
+    del chair["telegram_user_id"]
+    with pytest.raises(ValueError):
+        writer_argv(config, org, 1500, order)
+    del grant["department"]
+    with pytest.raises(ValueError, match="Invalid verified requester grants"):
+        writer_argv(config, org, 1500, ORDER)
