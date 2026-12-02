@@ -46,10 +46,15 @@ def writer_argv(config, org, uid, order):
     if len(matches) != 1:
         raise ValueError("Order requester is ambiguous or unknown")
     human = matches[0]
+    requesters = principal.get("requesters", [])
+    if not isinstance(requesters, list) or not all(
+        isinstance(value, str) for value in requesters
+    ):
+        raise ValueError("Invalid authorized requester list")
     if not any(human.get(field) for field in ("telegram_user_id", "npub")) or not (
         human.get("counterpart_persona") == persona
         or roles.get(human.get("role"), {}).get("department") == department
-        or human["id"] in principal.get("requesters", [])
+        or human["id"] in requesters
     ):
         raise ValueError("Requester has no verified route to this department")
     order["requester"] = human["id"]
