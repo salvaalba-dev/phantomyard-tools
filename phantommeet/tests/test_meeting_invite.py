@@ -265,6 +265,18 @@ def _order_writer(tmp_path: Path) -> list[str]:
 ROUTING_ARGS = ("--department", "operations", "--requester", "Test organizer")
 
 
+def test_order_only_stores_order_without_invitation_or_recorder(tmp_path: Path) -> None:
+    script = _render_script(
+        "http://127.0.0.1:1/status", tmp_path, _order_writer(tmp_path)
+    )
+    bindir, log = _fake_phantombot(tmp_path)
+    result = _run(script, bindir, log, extra_args=(*ROUTING_ARGS, "--order-only"))
+    assert result.returncode == 0, result.stderr
+    (order,) = _log_lines(log)
+    assert order.startswith("order:")
+    assert "link " in result.stdout
+
+
 def test_group_enrollment_between_order_and_notice(tmp_path: Path, monkeypatch) -> None:
     """A failed enrollment withholds the invitation, and dry run has no side effects."""
     monkeypatch.setenv("PHANTOMMEET_INVITE_SCOPE", "1")
