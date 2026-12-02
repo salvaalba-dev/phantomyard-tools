@@ -35,6 +35,8 @@
 #                         meeting is not recorded; see the recorder preflight)
 #   --dry-run             Print everything without sending anything
 #   --order-only          Verify and store the order without notifying or enrolling
+#   --ends-at ISO8601     End time with offset for a scheduled invitation
+#   --opening-minutes N   Override the organization's opening margin
 #
 # Recorder preflight: before sending any invitation this tool asks the bridge
 # (GET /status -> recorder.ready) whether the recorder is usable. If it is not,
@@ -78,6 +80,7 @@ CARD_TEMPLATE={{ invite.card | default('') | shquote }}
 ORDER_WRITER=({% for arg in invite.order_writer | default([]) %}{{ arg | shquote }} {% endfor %})
 ROOM_ENROLLER=({% for arg in invite.room_enroller | default([]) %}{{ arg | shquote }} {% endfor %})
 ORG_FILE={{ invite.org_file | default('') | shquote }}
+SCHEDULED_ACCESS_ORIGIN={{ invite.scheduled_access_origin | default('') | shquote }}
 # =========================================================================
 {% raw %}
 usage() {
@@ -89,6 +92,8 @@ usage() {
 TITLE=""
 TYPE=""
 DATETIME=""
+ENDS_AT=""
+OPENING_MINUTES=""
 RECIPIENTS=""
 TOPIC=""
 DEPARTMENT=""
@@ -107,6 +112,8 @@ while [[ $# -gt 0 ]]; do
     --title) TITLE="$2"; shift 2 ;;
     --type) TYPE="$2"; shift 2 ;;
     --datetime) DATETIME="$2"; shift 2 ;;
+    --ends-at) ENDS_AT="${2:?--ends-at needs a value}"; shift 2 ;;
+    --opening-minutes) OPENING_MINUTES="${2:?--opening-minutes needs a value}"; shift 2 ;;
     --recipients) RECIPIENTS="$2"; shift 2 ;;
     --topic) TOPIC="$2"; shift 2 ;;
     --department) DEPARTMENT="${2:?--department needs a value}"; shift 2 ;;
@@ -128,6 +135,20 @@ done
 }
 if [[ "$ORDER_ONLY" -eq 1 && ${#ORDER_WRITER[@]} -eq 0 ]]; then
   echo "error: --order-only requires invite.order_writer" >&2
+  exit 2
+fi
+SCHEDULE_ARGS=()
+if [[ -n "$SCHEDULED_ACCESS_ORIGIN" ]]; then
+  if [[ -z "$ENDS_AT" ]]; then
+    echo "error: scheduled access requires --ends-at and explicit time zones" >&2
+    exit 2
+  fi
+  SCHEDULE_ARGS=(--starts-at "$DATETIME" --ends-at "$ENDS_AT")
+  if [[ -n "$OPENING_MINUTES" ]]; then
+    SCHEDULE_ARGS+=(--opening-minutes "$OPENING_MINUTES")
+  fi
+elif [[ -n "$ENDS_AT" || -n "$OPENING_MINUTES" ]]; then
+  echo "error: access windows require invite.scheduled_access_origin" >&2
   exit 2
 fi
 
@@ -316,6 +337,13 @@ else
 fi
 # any remaining {token} collapses to 'x' (constant pattern, no user input)
 room_name="$(printf '%s' "$room_name" | sed 's/{[^}]*}/x/g')"
+guest_link="${MEET_BASE_URL%/}/$room_name"
+host_link=""
+if [[ -n "$SCHEDULED_ACCESS_ORIGIN" ]]; then
+  room_name="pm-s-$room_name"
+  guest_link="$SCHEDULED_ACCESS_ORIGIN/phantommeet/access/guest/$room_name"
+  host_link="$SCHEDULED_ACCESS_ORIGIN/phantommeet/access/host/$room_name"
+fi
 
 # --- build the invitation text --------------------------------------------
 # Custom card from the manifest (invite.card) wins; the built-in format is
@@ -326,7 +354,7 @@ if [[ -n "$CARD_TEMPLATE" ]]; then
   card_text="${card_text//%TITLE%/$TITLE}"
   card_text="${card_text//%RECIPIENTS%/$RECIPIENTS}"
   card_text="${card_text//%DATETIME%/$DATETIME}"
-  card_text="${card_text//%LINK%/$MEET_BASE_URL/$room_name}"
+  card_text="${card_text//%LINK%/$guest_link}"
   card_text="${card_text//%ROOM%/$room_name}"
   if [[ "$PASSWORD_SET" -eq 1 ]]; then
     if [[ "$LANGUAGE" == "es" ]]; then
@@ -344,7 +372,7 @@ else
     INVITE_HEADER="📅 Reunión: ${TITLE}"
     INVITE_RECIPIENTS="👥 Destinatarios: ${RECIPIENTS}"
     INVITE_TIME="🕐 ${DATETIME}"
-    INVITE_LINK="🔗 ${MEET_BASE_URL}/${room_name}"
+    INVITE_LINK="🔗 ${guest_link}"
     if [[ "$PASSWORD_SET" -eq 1 ]]; then
       INVITE_PASSWORD="🔒 Contraseña: se comparte por separado"
     fi
@@ -352,7 +380,7 @@ else
     INVITE_HEADER="📅 Meeting: ${TITLE}"
     INVITE_RECIPIENTS="👥 Recipients: ${RECIPIENTS}"
     INVITE_TIME="🕐 ${DATETIME}"
-    INVITE_LINK="🔗 ${MEET_BASE_URL}/${room_name}"
+    INVITE_LINK="🔗 ${guest_link}"
     if [[ "$PASSWORD_SET" -eq 1 ]]; then
       INVITE_PASSWORD="🔒 Password: shared separately"
     fi
@@ -397,7 +425,8 @@ if [[ ${#ORDER_WRITER[@]} -gt 0 ]]; then
     echo "[dry-run] order preview: room=${room_name} department=${DEPARTMENT}; writer not called, destination not verified"
   else
     "${ORDER_WRITER[@]}" --room "$room_name" --title "$TITLE" \
-      --requester "$REQUESTER" --department "$DEPARTMENT" --ordered-by "$PERSONA" || {
+      --requester "$REQUESTER" --department "$DEPARTMENT" --ordered-by "$PERSONA" \
+      "${SCHEDULE_ARGS[@]}" || {
         echo "error: meeting order was not verified; invitation withheld" >&2
         exit 2
       }
@@ -405,7 +434,8 @@ if [[ ${#ORDER_WRITER[@]} -gt 0 ]]; then
 fi
 
 if [[ "$ORDER_ONLY" -eq 1 ]]; then
-  printf 'room       : %s\nlink       : %s/%s\n' "$room_name" "${MEET_BASE_URL%/}" "$room_name"
+  printf 'room       : %s\nlink       : %s\n' "$room_name" "$guest_link"
+  if [[ -n "$host_link" ]]; then printf 'host link  : %s\n' "$host_link"; fi
   exit 0
 fi
 
@@ -446,5 +476,6 @@ else
 fi
 echo "invite     :"
 echo "${invite_text}"
+if [[ -n "$host_link" ]]; then printf 'host link  : %s\n' "$host_link"; fi
 exit 0
 {% endraw %}

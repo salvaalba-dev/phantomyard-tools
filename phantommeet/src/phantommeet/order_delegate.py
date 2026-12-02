@@ -13,6 +13,7 @@ import yaml
 
 from .organizer_link import ROOM
 from .request_defaults import _rows, _text
+from .schedule import PREFIX, plan, publish_window, read_window
 
 FIELDS = ("room", "title", "requester", "department", "ordered_by")
 
@@ -91,14 +92,39 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for field in FIELDS:
         parser.add_argument("--" + field.replace("_", "-"), required=True)
+    parser.add_argument("--starts-at")
+    parser.add_argument("--ends-at")
+    parser.add_argument("--opening-minutes", type=int)
     try:
         if os.geteuid() != 0 or not args:
             raise ValueError("Expected delegated invocation")
         uid = int(os.environ["SUDO_UID"])
-        order = vars(parser.parse_args(args[1:]))
+        options = parser.parse_args(args[1:])
+        order = {field: getattr(options, field) for field in FIELDS}
         config = json.loads(_read_operator_file(Path(args[0])))
         org = yaml.safe_load(_read_operator_file(Path(config["orgFile"])))
         command = writer_argv(config, org, uid, order)
+        room = order["room"]
+        window = None
+        if room.startswith(PREFIX):
+            margin = options.opening_minutes
+            if margin is None:
+                margin = config.get("defaultOpeningMinutes", 10)
+            window = plan(
+                options.starts_at, options.ends_at, margin, order["ordered_by"]
+            )
+            try:
+                existing = read_window(config["scheduleDirectory"], room)
+            except FileNotFoundError:
+                pass
+            else:
+                if existing != window:
+                    raise ValueError("An existing room has a different window")
+        elif any(
+            value is not None
+            for value in (options.starts_at, options.ends_at, options.opening_minutes)
+        ):
+            raise ValueError("Access windows require a scheduled room")
         subprocess.run(  # nosec B603
             command,
             check=True,
@@ -106,6 +132,8 @@ def main(argv=None):
             cwd="/",
             env={"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"},
         )
+        if window is not None:
+            publish_window(config["scheduleDirectory"], room, window)
     except (
         OSError,
         ValueError,

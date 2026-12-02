@@ -1,10 +1,12 @@
+import base64
 import json
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from phantommeet.organizer_issuer import native_routes, proof_link
+from phantommeet.schedule import Window
 
 
 @pytest.fixture
@@ -91,6 +93,27 @@ def test_only_successfully_authorized_links_register_room(issuer, monkeypatch):
     with pytest.raises(ValueError):
         issue(issuer)
     assert recorded == [("/var/lib/phantommeet/organizers", "isolated-room")]
+
+
+def test_scheduled_host_link_is_gated_and_expires_at_close(issuer, monkeypatch):
+    config, request, order = issuer
+    config["scheduleDirectory"] = "/meet/windows"
+    request["room"] = order["room"] = "pm-s-test"
+    now = request["sent_at"]
+    monkeypatch.setattr("phantommeet.organizer_issuer.time.time", lambda: now)
+    for window in (Window(now + 1, now + 60, "alma"), Window(now - 60, now, "alma")):
+        monkeypatch.setattr(
+            "phantommeet.organizer_issuer.read_window", lambda *_, value=window: value
+        )
+        with pytest.raises(ValueError, match="outside"):
+            issue(issuer)
+    monkeypatch.setattr(
+        "phantommeet.organizer_issuer.read_window",
+        lambda *_: Window(now, now + 60, "alma"),
+    )
+    payload = parse_qs(urlsplit(issue(issuer)).query)["jwt"][0].split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    assert claims["exp"] == claims["context"]["user"]["phantommeet_expires"] == now + 60
 
 
 @pytest.mark.parametrize("peer", [(999, 1500, 1000), (123, 1501, 1000)])
