@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import os
 import sys
 from pathlib import Path
@@ -15,12 +16,38 @@ from .apply import apply_manifest, unapply_manifest
 from .derive import derive_manifest as _derive_manifest
 from .infra import run_checks
 from .manifest import ManifestError, load_manifest
+from .order_delegate import _read_operator_file
+from .org_routes import derive_routes
 
 
 @click.group()
 @click.version_option(__version__, prog_name="phantommeet")
 def cli() -> None:
     """PhantomMeet — agnostic meeting capabilities for PhantomOrg personas."""
+
+
+@cli.command("derive-routes")
+@click.option("--writer", required=True, type=click.Path(path_type=Path))
+@click.option("--issuer", required=True, type=click.Path(path_type=Path))
+@click.option("--access", required=True, type=click.Path(path_type=Path))
+def derive_scheduled_routes(writer, issuer, access):
+    """Print reconciled route settings from operator-owned input files."""
+    try:
+        writer, issuer, access = (
+            json.loads(_read_operator_file(path)) for path in (writer, issuer, access)
+        )
+        org = yaml.safe_load(_read_operator_file(Path(writer["orgFile"])))
+        result = derive_routes(org, writer, issuer, access)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        yaml.YAMLError,
+    ) as exc:
+        raise click.ClickException("Could not derive scheduled meeting routes") from exc
+    click.echo(json.dumps(result, indent=2, sort_keys=True))
 
 
 @cli.command("upload-media")

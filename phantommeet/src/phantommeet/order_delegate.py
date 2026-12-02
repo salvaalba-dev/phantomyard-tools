@@ -11,6 +11,7 @@ from pathlib import Path
 
 import yaml
 
+from .org_routes import MANAGED, conveners
 from .organizer_link import ROOM
 from .request_defaults import _rows, _text
 from .schedule import PREFIX, plan, publish_window, read_window
@@ -56,6 +57,10 @@ def writer_argv(config, org, uid, order):
         or department not in {row["id"] for row in _rows(org, "departments")}
     ):
         raise ValueError("Order is outside the persona's current department")
+    if principal.get(MANAGED) is True:
+        current = conveners(org).get(persona)
+        if current is None or current[0] != department:
+            raise ValueError("Convening role is no longer authorized by PhantomOrg")
     matches = [
         row
         for row in _rows(org, "humans")
