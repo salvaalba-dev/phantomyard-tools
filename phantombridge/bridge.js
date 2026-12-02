@@ -32,7 +32,7 @@ const {makeAuthEvent} = require('nostr-tools/nip42');
 const {loadOrgRouting} = require('./org-routing.js');
 const {createRoomPresenter} = require('./room-presenter.js');
 const {createConversationPresenter} = require('./presenter-conversation.js');
-const {NS: ORGANIZER_NS, organizerVerifier} = require('./organizer-session.js');
+const {NS: ORGANIZER_NS, organizerVerifier, organizerVerificationRequired} = require('./organizer-session.js');
 
 const CONFIG_PATH = process.argv[2] || (process.env.PHANTOMBRIDGE_CONFIG || './config.json');
 
@@ -61,6 +61,7 @@ const conversationPresenter = roomPresenter && CONFIG.roomPresenter.conversation
   ? createConversationPresenter(CONFIG.roomPresenter.conversation, roomPresenter.personas) : null;
 const verifyOrganizer = roomPresenter && CONFIG.roomPresenter.organizerIdentity
   ? organizerVerifier(CONFIG.roomPresenter.organizerIdentity) : null;
+const requiresOrganizer = organizerVerificationRequired(roomPresenter && CONFIG.roomPresenter.organizerIdentity);
 
 // ---------------------------------------------------------------------------
 // Per-side pause (kill-switch) — runtime, via HTTP POST /pause
@@ -2786,7 +2787,7 @@ if (JITSI_MODE) {
           const moderator = roomModerators.get(room)?.get(nick);
           const canPresent = (persona, shared) => roomInfo && rooms.get(room) === roomInfo &&
             moderator && roomModerators.get(room)?.get(nick) === moderator &&
-            (!verifyOrganizer || moderator.organizer?.expires > Date.now() / 1000) && !PAUSED.jitsi && !PAUSED.nostr &&
+            (!requiresOrganizer(room) || moderator.organizer?.expires > Date.now() / 1000) && !PAUSED.jitsi && !PAUSED.nostr &&
             agentByName.has(persona) && agentCanOperateRoom(persona, room) &&
             (shared || (roomRelayByRoom.has(room) && roomAgents.get(room)?.includes(persona)));
           const conversation = conversationPresenter?.start(text, persona => canPresent(persona, roomPresenter.shared), {

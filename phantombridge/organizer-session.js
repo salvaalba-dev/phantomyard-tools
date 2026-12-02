@@ -31,4 +31,16 @@ function organizerVerifier(config) {
   };
 }
 
-module.exports = {NS, organizerVerifier, organizerMac};
+function organizerVerificationRequired(config) {
+  if (!config) return () => false;
+  const {rooms} = config;
+  if (rooms === undefined) return () => true;
+  if (!Array.isArray(rooms) || rooms.length === 0 || rooms.some(room =>
+    typeof room !== 'string' || !ROOM.test(room))) {
+    throw new Error('Expected exact organizer verification room names');
+  }
+  const protectedRooms = new Set(rooms);
+  return room => protectedRooms.has(room);
+}
+
+module.exports = {NS, organizerVerifier, organizerMac, organizerVerificationRequired};

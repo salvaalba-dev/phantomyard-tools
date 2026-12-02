@@ -10,7 +10,7 @@ const {addMedia} = require('./add-presenter-media');
 const {driveId} = require('./presenter-drive');
 const {webDestination, publicWebUrl, webEgressSettings} = require('./presenter-web');
 const {createConversationPresenter, parsePresentationPlan} = require('./presenter-conversation');
-const {organizerVerifier, organizerMac} = require('./organizer-session');
+const {organizerVerifier, organizerMac, organizerVerificationRequired} = require('./organizer-session');
 
 async function checkOrganizerSession() {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'organizer-session-'));
@@ -22,6 +22,13 @@ async function checkOrganizerSession() {
     const now = 1800000000;
     const exp = now + 60;
     const room = 'test-room';
+    const required = organizerVerificationRequired({keyFile, rooms: [room]});
+    assert.equal(required(room), true);
+    assert.equal(required('another-room'), false);
+    assert.equal(organizerVerificationRequired({keyFile})('another-room'), true);
+    assert.equal(organizerVerificationRequired(undefined)(room), false);
+    assert.throws(() => organizerVerificationRequired({keyFile, rooms: ['test-*']}));
+    assert.throws(() => organizerVerificationRequired({keyFile, rooms: []}));
     const endpoint = room + '@conference.example.test/endpoint';
     const jid = 'session@meet.example.test/connection';
     const identity = 'b'.repeat(64);
