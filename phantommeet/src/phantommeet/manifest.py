@@ -6,6 +6,7 @@ value. PhantomMeet contains no hardcoded organization data.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -166,12 +167,7 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
     invite.setdefault("send_via", "phantombot-notify")
     if "org_file" in invite:
         org_file = invite["org_file"]
-        if (
-            not isinstance(org_file, str)
-            or not org_file.startswith("/")
-            or any(ord(c) < 32 for c in org_file)
-            or not invite.get("order_writer")
-        ):
+        if not _absolute_invite_path(org_file) or not invite.get("order_writer"):
             raise ManifestError(
                 "invite.org_file requires an absolute path and order_writer"
             )
@@ -179,30 +175,11 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
     # Keep credentials and the authoritative department catalog outside this tool.
     if "order_writer" in invite:
         writer = invite["order_writer"]
-        if (
-            not isinstance(writer, list)
-            or not writer
-            or not all(
-                isinstance(arg, str)
-                and arg.strip()
-                and not any(ord(c) < 32 for c in arg)
-                for arg in writer
-            )
-        ):
+        if not _invite_argv(writer):
             raise ManifestError("invite.order_writer must be a nonempty argv list")
     if "room_enroller" in invite:
         enroller = invite["room_enroller"]
-        if (
-            not invite.get("order_writer")
-            or not isinstance(enroller, list)
-            or not enroller
-            or not all(
-                isinstance(arg, str)
-                and arg.strip()
-                and not any(ord(c) < 32 for c in arg)
-                for arg in enroller
-            )
-        ):
+        if not invite.get("order_writer") or not _invite_argv(enroller):
             raise ManifestError(
                 "invite.room_enroller requires order_writer and a nonempty argv list"
             )
@@ -219,6 +196,20 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
             raise ManifestError(
                 "invite.scheduled_access_origin requires a bare HTTPS origin and order_writer"
             )
+    if "single_link" in invite and type(invite["single_link"]) is not bool:
+        raise ManifestError("invite.single_link must be a boolean")
+    if invite.get("single_link") and (
+        not invite.get("scheduled_access_origin")
+        or not isinstance(invite.get("tool"), dict)
+        or not invite["tool"].get("dest")
+    ):
+        raise ManifestError(
+            "invite.single_link requires scheduled_access_origin and invite.tool"
+        )
+    if invite.get("single_link"):
+        invite["tool"]["template"] = "tools/meeting-invitation-json.sh.j2"
+    if "legacy_scheduled_orders" in invite:
+        _validate_legacy_scheduled_orders(invite, raw["roles"])
     if invite.get("send_via") not in ("phantombot-notify", "telegram-api", "manual"):
         raise ManifestError(
             "invite.send_via must be one of phantombot-notify|telegram-api|manual, "
@@ -258,6 +249,90 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
                 raise ManifestError(
                     f"invite.telegram_bots[{pid!r}] must be a @handle string"
                 )
+
+
+def _absolute_invite_path(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("/")
+        and not any(ord(c) < 32 for c in value)
+    )
+
+
+def _invite_argv(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            isinstance(arg, str) and arg.strip() and not any(ord(c) < 32 for c in arg)
+            for arg in value
+        )
+    )
+
+
+def _validate_legacy_scheduled_orders(invite: dict, roles: dict) -> None:
+    key = "invite.legacy_scheduled_orders"
+    settings = invite["legacy_scheduled_orders"]
+    if not isinstance(settings, dict) or settings.keys() != {
+        "order_writer",
+        "scheduled_access_origin",
+        "routes",
+    }:
+        raise ManifestError(
+            f"{key} requires order_writer, scheduled_access_origin and routes"
+        )
+    writer = settings["order_writer"]
+    if not _invite_argv(writer) or "--legacy-scheduled-order" in writer:
+        raise ManifestError(
+            f"{key}.order_writer must be an argv list without the route flag"
+        )
+    from .organizer_link import HOST
+
+    origin = settings["scheduled_access_origin"]
+    if (
+        not isinstance(origin, str)
+        or not origin.startswith("https://")
+        or not HOST.fullmatch(origin.removeprefix("https://"))
+    ):
+        raise ManifestError(
+            f"{key}.scheduled_access_origin must be a bare HTTPS origin"
+        )
+    routes = settings["routes"]
+    tool = invite.get("tool")
+    if not isinstance(routes, dict) or not routes:
+        raise ManifestError(f"{key}.routes must map persona ids to route options")
+    if not isinstance(tool, dict) or not tool.get("dest"):
+        raise ManifestError(f"{key} requires invite.tool")
+    for persona, route in routes.items():
+        if persona not in roles:
+            raise ManifestError(f"{key} references persona {persona!r} with no role")
+        if not isinstance(route, dict) or route.keys() - {
+            "fixed_department",
+            "org_file",
+            "request_resolver",
+            "room_enroller",
+        }:
+            raise ManifestError(f"{key}[{persona!r}] has invalid route options")
+        if "fixed_department" in route and (
+            not isinstance(route["fixed_department"], str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,199}", route["fixed_department"])
+        ):
+            raise ManifestError(f"{key}[{persona!r}].fixed_department is invalid")
+        org_file = route.get("org_file", invite.get("org_file"))
+        if org_file is not None and not _absolute_invite_path(org_file):
+            raise ManifestError(
+                f"{key}[{persona!r}].org_file must be an absolute path or null"
+            )
+        if "request_resolver" in route and (
+            not org_file or not _invite_argv(route["request_resolver"])
+        ):
+            raise ManifestError(
+                f"{key}[{persona!r}].request_resolver requires org_file and an argv list"
+            )
+        if "room_enroller" in route and not _invite_argv(route["room_enroller"]):
+            raise ManifestError(
+                f"{key}[{persona!r}].room_enroller must be an argv list"
+            )
 
 
 def normalize_tools_section(raw: dict[str, Any]) -> None:

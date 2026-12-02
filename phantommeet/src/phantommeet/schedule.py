@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -74,6 +75,57 @@ def read_window(directory, room):
     if not match:
         raise ValueError("Malformed meeting window")
     return Window(int(match[1]), int(match[2]), match[3])
+
+
+class ScheduleConflict(ValueError):
+    def __init__(self, next_window):
+        super().__init__("The meeting window is occupied")
+        self.next_window = next_window
+
+
+def next_free_window(requested, windows):
+    opens, closes = requested.opens, requested.closes
+    for window in sorted(windows, key=lambda window: window.opens):
+        if window.opens >= closes:
+            break
+        if opens < window.closes:
+            closes += window.closes - opens
+            opens = window.closes
+    return Window(opens, closes, requested.persona)
+
+
+@contextmanager
+def reserve_window(directory, room, window, *, allow_concurrent=0, check_only=False):
+    """Serialize availability checks, order writes and publication across callers."""
+    import fcntl
+
+    if type(allow_concurrent) is not int or allow_concurrent not in (0, 1):
+        raise ValueError("allowConcurrentMeetings must be 0 or 1")
+    file = _record_path(directory, room)
+    fd = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            existing = read_window(directory, room)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if existing != window:
+                raise ValueError("An existing room has a different window")
+        elif allow_concurrent == 0:
+            occupied = (
+                read_window(directory, entry.name)
+                for entry in file.parent.iterdir()
+                if entry.name.startswith(PREFIX) and ROOM.fullmatch(entry.name)
+            )
+            available = next_free_window(window, occupied)
+            if available != window:
+                raise ScheduleConflict(available)
+        yield existing is not None
+        if existing is None and not check_only:
+            publish_window(directory, room, window)
+    finally:
+        os.close(fd)
 
 
 def publish_window(directory, room, window):

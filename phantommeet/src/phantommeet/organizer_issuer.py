@@ -1,6 +1,7 @@
 """Systemd socket issuer for authenticated PhantomMeet organizer links."""
 
 import argparse
+import hmac
 import http.server
 import json
 import os
@@ -9,16 +10,29 @@ import socket
 import stat
 import struct
 import subprocess  # nosec B404
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
-from .organizer_link import HOST, ROOM, organizer_link
+from .invitation import INVITATION_PREFIX, invitation_record, mailbox
+from .order_delegate import (
+    _read_operator_file,
+    claim_invitation_access,
+    create_invitation,
+    legacy_invitation_scope,
+)
+from .org_routes import conveners
+from .organizer_link import HOST, ROOM, organizer_link, sign_moderator
+from .personal_access import PERSONAL_PREFIX, TOKEN, consume, personal_token
+from .request_defaults import _rows
 from .schedule import PREFIX, read_window
 
 ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,62}")
 PERSONA = re.compile(r"[a-z0-9_-]{1,48}")
+INVITATION_SLOTS = threading.BoundedSemaphore(4)
 
 
 def native_routes(config):
@@ -116,6 +130,7 @@ def proof_link(
         or not isinstance(sender, str)
         or not isinstance(room, str)
         or not ROOM.fullmatch(room)
+        or room.startswith(INVITATION_PREFIX)
         or type(sent_at) is not int
         or abs(now - sent_at) > 60
     ):
@@ -164,6 +179,169 @@ def proof_link(
     return link
 
 
+def _browser_peer(config, body, peer, fields):
+    pid, uid, _gid = peer
+    gateway = config.get("invitationWebUid")
+    if (
+        pid <= 1
+        or type(gateway) is not int
+        or gateway <= 0
+        or gateway != uid
+        or str(gateway) in config["listeners"]
+        or set(body) != fields
+    ):
+        raise ValueError("Unrecognized invitation gateway")
+
+
+def _browser_order(config, room, clock):
+    directory = config["scheduleDirectory"]
+    record = json.loads(_read_operator_file(invitation_record(directory, room)))
+    window = read_window(directory, room)
+    now = int(clock())
+    if not window.contains(now) or window.persona != record["persona"]:
+        raise ValueError("Meeting access is outside the authorized window")
+    org = yaml.safe_load(_read_operator_file(Path(config["orgFile"])))
+    current = conveners(org).get(window.persona)
+    department = record["department"]
+    scope = (current[0],) if current else ()
+    if not scope and config.get("invitationWriterFile"):
+        writer = json.loads(_read_operator_file(Path(config["invitationWriterFile"])))
+        if (
+            writer["orgFile"] != config["orgFile"]
+            or writer["scheduleDirectory"] != directory
+        ):
+            raise ValueError("Mismatched invitation authority")
+        principal = next(
+            (p for p in writer["listeners"].values() if p["persona"] == window.persona),
+            {},
+        )
+        scope, _ = legacy_invitation_scope(writer, org, principal)
+    if department not in scope:
+        raise ValueError("The invitation is no longer in scope")
+    matches = [h for h in _rows(org, "humans") if h["id"] == record["moderator"]]
+    if len(matches) != 1:
+        raise ValueError("This meeting has no verified moderator")
+    if record["moderator"] != record["requester"]:
+        roles = {row["id"]: row for row in _rows(org, "roles")}
+        if roles.get(matches[0].get("role"), {}).get("department") != department:
+            raise ValueError("The moderator is no longer in scope")
+    return org, record, window, now
+
+
+def _browser_moderator(config, body, peer, clock):
+    _browser_peer(config, body, peer, {"room", "email"})
+    room, email = body["room"], mailbox(body["email"])
+    if not isinstance(room, str) or room.startswith(PERSONAL_PREFIX) or not email:
+        raise ValueError("Invalid email verification room or identity")
+    org, record, window, now = _browser_order(config, room, clock)
+    matches = [h for h in _rows(org, "humans") if mailbox(h.get("email")) == email]
+    if len(matches) != 1 or matches[0]["id"] != record["moderator"]:
+        raise ValueError("Browser identity is not this meeting's moderator")
+    return org, record, window, now
+
+
+def invitation_email_allowed(config, body, peer, *, clock=time.time):
+    _browser_moderator(config, body, peer, clock)
+    return True
+
+
+def invitation_link(config, body, peer, *, clock=time.time):
+    org, record, window, now = _browser_moderator(config, body, peer, clock)
+    room, email = body["room"], mailbox(body["email"])
+    result = organizer_link(
+        org,
+        {
+            "room": room,
+            "organizer": record["moderator"],
+            "sender_channel": "email",
+            "sender_id": email,
+        },
+        host=config["host"],
+        issuer=config["issuer"],
+        key=Path(config["keyFile"]).read_bytes().strip(),
+        now=now,
+        closes=window.closes,
+    )
+    if "issuedRoomsDirectory" in config:
+        record_issued_room(config["issuedRoomsDirectory"], room)
+    return result
+
+
+def personal_invitation_link(config, body, peer, *, clock=time.time):
+    _browser_peer(config, body, peer, {"room", "token", "kind"})
+    room, token, kind = body["room"], body["token"], body["kind"]
+    if (
+        not isinstance(room, str)
+        or not room.startswith(PERSONAL_PREFIX)
+        or not isinstance(token, str)
+        or not TOKEN.fullmatch(token)
+        or kind not in ("link", "session")
+    ):
+        raise ValueError("Invalid personal access")
+    _, record, window, now = _browser_order(config, room, clock)
+    moderator = record["moderator"]
+    if not hmac.compare_digest(token, personal_token(config, room, moderator, kind)):
+        raise ValueError("Invalid personal access")
+    link = sign_moderator(
+        room,
+        moderator,
+        host=config["host"],
+        issuer=config["issuer"],
+        key=Path(config["keyFile"]).read_bytes().strip(),
+        now=now,
+        closes=window.closes,
+    )
+    if kind == "link":
+        consume(config["issuedRoomsDirectory"], room)
+    if "issuedRoomsDirectory" in config:
+        record_issued_room(config["issuedRoomsDirectory"], room)
+    return {"link": link, "session": personal_token(config, room, moderator, "session")}
+
+
+def native_invitation(config, body, peer, *, get_pid=listener_pid, clock=time.time):
+    """Only the native listener can assert the sender for a private response."""
+    pid, uid, _gid = peer
+    principal = config["listeners"].get(str(uid))
+    if not principal or pid <= 1 or pid != get_pid(principal["account"]):
+        raise PermissionError("Unrecognized invitation listener")
+    now = int(clock())
+    base = {"persona", "channel", "sender", "sent_at"}
+    creation = set(body) == base | {"request_id", "fields"}
+    if (
+        (not creation and set(body) != base | {"room"})
+        or body["persona"] != principal["persona"]
+        or body["channel"] not in ("telegram", "nostr")
+        or type(body["sent_at"]) is not int
+        or abs(now - body["sent_at"]) > 60
+    ):
+        raise ValueError("Invalid native invitation evidence")
+    writer = json.loads(_read_operator_file(Path(config["invitationWriterFile"])))
+    if (
+        writer.get("invitationPersonalKeyFile")
+        != config.get("invitationPersonalKeyFile")
+        or not writer.get("invitationPersonalKeyFile")
+        or writer["orgFile"] != config["orgFile"]
+        or writer["scheduleDirectory"] != config["scheduleDirectory"]
+        or writer["listeners"][str(uid)]["persona"] != principal["persona"]
+    ):
+        raise PermissionError("Mismatched invitation authority")
+    org = yaml.safe_load(_read_operator_file(Path(writer["orgFile"])))
+    options = SimpleNamespace(
+        sender_id=body["sender"],
+        sender_channel=body["channel"],
+        request_id=body.get("request_id"),
+        personal_room=body.get("room"),
+    )
+    if creation:
+        if not INVITATION_SLOTS.acquire(blocking=False):
+            raise ValueError("The invitation writer is busy")
+        try:
+            return create_invitation(writer, org, uid, options, body["fields"], now=now)
+        finally:
+            INVITATION_SLOTS.release()
+    return claim_invitation_access(writer, org, uid, options)
+
+
 class IssuerHandler(http.server.BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(4)
@@ -175,16 +353,26 @@ class IssuerHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if self.path != "/organizer-link" or not 1 <= length <= 2048:
+            handlers = {
+                "/organizer-link": proof_link,
+                "/invitation-link": invitation_link,
+                "/invitation-email": invitation_email_allowed,
+                "/invitation-personal": personal_invitation_link,
+                "/invitation-request": native_invitation,
+            }
+            maximum = 32768 if self.path == "/invitation-request" else 2048
+            if self.path not in handlers or not 1 <= length <= maximum:
                 raise ValueError("Invalid organizer request")
             peer = struct.unpack(
                 "3i",
                 self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
             )
-            link = proof_link(
+            link = handlers[self.path](
                 self.server.config, json.loads(self.rfile.read(length)), peer
             )
-            body = json.dumps({"link": link}).encode()
+            body = json.dumps(
+                link if isinstance(link, dict) else {"link": link}
+            ).encode()
         except (
             ValueError,
             KeyError,
@@ -228,7 +416,7 @@ def main():
     for uid, principal in config["listeners"].items():
         if int(uid) <= 0 or int(uid) != pwd.getpwnam(principal["account"]).pw_uid:
             raise SystemExit("Invalid organizer issuer account mapping")
-    with http.server.HTTPServer(
+    with http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), IssuerHandler, bind_and_activate=False
     ) as server:
         server.socket.close()

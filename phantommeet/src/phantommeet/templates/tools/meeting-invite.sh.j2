@@ -80,7 +80,10 @@ CARD_TEMPLATE={{ invite.card | default('') | shquote }}
 ORDER_WRITER=({% for arg in invite.order_writer | default([]) %}{{ arg | shquote }} {% endfor %})
 ROOM_ENROLLER=({% for arg in invite.room_enroller | default([]) %}{{ arg | shquote }} {% endfor %})
 ORG_FILE={{ invite.org_file | default('') | shquote }}
+REQUEST_RESOLVER=({% for arg in invite_request_resolver | default(['python3', '-m', 'phantommeet.request_defaults']) %}{{ arg | shquote }} {% endfor %})
 SCHEDULED_ACCESS_ORIGIN={{ invite.scheduled_access_origin | default('') | shquote }}
+LEGACY_SCHEDULED_ORDER={{ 1 if legacy_scheduled_order | default(false) else 0 }}
+FIXED_DEPARTMENT={{ fixed_invite_department | default('') | shquote }}
 # =========================================================================
 {% raw %}
 usage() {
@@ -152,11 +155,19 @@ elif [[ -n "$ENDS_AT" || -n "$OPENING_MINUTES" ]]; then
   exit 2
 fi
 
+if [[ -n "$FIXED_DEPARTMENT" ]]; then
+  if [[ -n "$DEPARTMENT" && "$DEPARTMENT" != "$FIXED_DEPARTMENT" ]]; then
+    echo "error: department is outside this invitation route" >&2
+    exit 2
+  fi
+  DEPARTMENT="$FIXED_DEPARTMENT"
+fi
+
 # Optional defaults use the live PhantomOrg model and the verified runtime
 # envelope. A title is matched only against exact catalog ids/names. Ambiguous
 # context is never resolved by a global department or the executing persona.
 if [[ -n "$ORG_FILE" ]]; then
-  resolved_context="$(python3 -m phantommeet.request_defaults --org "$ORG_FILE" \
+  resolved_context="$("${REQUEST_RESOLVER[@]}" --org "$ORG_FILE" \
     --title "$TITLE" --requester "$REQUESTER" --department "$DEPARTMENT" \
     --sender-channel "$SENDER_CHANNEL" --sender-id "$SENDER_ID")" || exit 2
   mapfile -t resolved_values <<< "$resolved_context"
@@ -421,9 +432,12 @@ fi
 # failure (including with --force) withholds the invitation. No eval/shell
 # command string is used; every manifest argument is separately shell-quoted.
 if [[ ${#ORDER_WRITER[@]} -gt 0 ]]; then
-  if [[ "$DRY_RUN" -eq 1 ]]; then
+  if [[ "$DRY_RUN" -eq 1 && "$LEGACY_SCHEDULED_ORDER" -eq 0 ]]; then
     echo "[dry-run] order preview: room=${room_name} department=${DEPARTMENT}; writer not called, destination not verified"
   else
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      SCHEDULE_ARGS+=(--check-only)
+    fi
     "${ORDER_WRITER[@]}" --room "$room_name" --title "$TITLE" \
       --requester "$REQUESTER" --department "$DEPARTMENT" --ordered-by "$PERSONA" \
       "${SCHEDULE_ARGS[@]}" || {

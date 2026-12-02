@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Structured PhantomMeet invitation tool. The authenticated channel runtime
+# supplies request ID and sender metadata as options. Meeting fields use stdin.
+set -euo pipefail
+
+if [[ "$#" == 1 && "$1" == "--fields" ]]; then
+    exec python3 -m phantommeet.cli invitation-fields
+fi
+
+exec{% for arg in invite.order_writer %} {{ arg | shquote }}{% endfor %} --invitation-json "$@"
