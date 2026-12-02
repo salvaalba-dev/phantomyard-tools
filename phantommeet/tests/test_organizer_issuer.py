@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from phantommeet.organizer_issuer import proof_link
+from phantommeet.organizer_issuer import native_routes, proof_link
 
 
 @pytest.fixture
@@ -65,6 +65,32 @@ def test_case_insensitive_requester_collision_fails_closed(issuer):
         org.write("  - id: Human\n    telegram_user_id: 932\n")
     with pytest.raises(ValueError):
         issue(issuer)
+
+
+def test_native_routes_share_the_lookup_personas_and_jitsi_endpoint(issuer):
+    config = issuer[0]
+    config["listeners"]["1501"] = {"account": "pepa", "persona": "pepa"}
+    assert native_routes(config) == [
+        {"uid": 1500, "persona": "alma", "origin": "https://meet.example.test"},
+        {"uid": 1501, "persona": "pepa", "origin": "https://meet.example.test"},
+    ]
+    config["listeners"]["1501"]["persona"] = "alma"
+    with pytest.raises(ValueError):
+        native_routes(config)
+
+
+def test_only_successfully_authorized_links_register_room(issuer, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(
+        "phantommeet.organizer_issuer.record_issued_room",
+        lambda directory, room: recorded.append((directory, room)),
+    )
+    issuer[0]["issuedRoomsDirectory"] = "/var/lib/phantommeet/organizers"
+    issue(issuer)
+    issuer[1]["sender"] = "932"
+    with pytest.raises(ValueError):
+        issue(issuer)
+    assert recorded == [("/var/lib/phantommeet/organizers", "isolated-room")]
 
 
 @pytest.mark.parametrize("peer", [(999, 1500, 1000), (123, 1501, 1000)])
