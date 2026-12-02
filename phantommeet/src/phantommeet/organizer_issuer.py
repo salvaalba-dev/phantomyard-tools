@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from .organizer_link import HOST, ROOM, organizer_link
+from .schedule import PREFIX, read_window
 
 ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,62}")
 PERSONA = re.compile(r"[a-z0-9_-]{1,48}")
@@ -136,6 +137,13 @@ def proof_link(
     ]
     if len(organizer_ids) != 1:
         raise ValueError("Room order must identify exactly one PhantomOrg organizer")
+    closes = None
+    if room.startswith(PREFIX):
+        window = read_window(config["scheduleDirectory"], room)
+        now = int(time.time())
+        if window.persona != persona or not window.contains(now):
+            raise ValueError("Meeting access is outside the authorized window")
+        closes = window.closes
     key = Path(config["keyFile"]).read_bytes().strip()
     link = organizer_link(
         org,
@@ -149,6 +157,7 @@ def proof_link(
         issuer=config["issuer"],
         key=key,
         now=now,
+        closes=closes,
     )
     if "issuedRoomsDirectory" in config:
         record_issued_room(config["issuedRoomsDirectory"], room)

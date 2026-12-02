@@ -4,6 +4,18 @@
 > marcadores `<!-- phantommeet:start/end -->` se regenera al re-aplicar;
 > lo que añadas fuera de los marcadores se conserva.
 
+{% if invite.scheduled_access_origin | default('') %}
+## Scheduled access
+
+Ask for the end time if it was not supplied. Pass start and end with explicit
+time zone offsets using `--datetime` and `--ends-at`. Pass
+`--opening-minutes` when the requester chooses an opening margin.
+Wait for the invitation tool to confirm the order. The guest link goes in
+the invitation. Return the separate host link to the verified requester in
+the current verified conversation. Never invent a Jitsi URL or include the
+host link in a group announcement.
+{% endif %}
+
 {% if invite.order_writer | default([]) %}
 ## Explicit meeting orders (required)
 
