@@ -5,6 +5,13 @@ This guide is for **human users** (chair, members, guests). It complements
 [SPEC.md](./SPEC.md) §6 (generic lifecycle) with a concrete, step-by-step
 example. No technical knowledge required.
 
+For a scheduled meeting, use the access link supplied by the organizer during
+the confirmed meeting window. Guests join as participants. The designated
+moderator uses their verified access route, even when a guest arrives first.
+The [scheduled invitation flow](./single-link-invitations.md) explains the
+common attendee link, moderator access, and email draft. The direct-room
+example below applies to deployments that still use unscheduled rooms.
+
 For installations with explicit departmental delivery, see
 [Explicit meeting routing](./explicit-routing.md). The requester must supply a
 department; the recording stays in HOLD until a valid destination is confirmed.
@@ -19,7 +26,7 @@ department; the recording stays in HOLD until a valid destination is confirmed.
 
 | Role | Who | How they participate |
 |---|---|---|
-| **Chair / moderator** | A human (first to enter the room) | Video + audio + chat; controls recording |
+| **Chair / moderator** | A human with moderation rights for the room | Video + audio + chat; controls recording |
 | **Human participants** | Invited guests | Browser: video + audio + chat |
 | **Responsible persona** | e.g. the secretary/CEO persona | Text-only via the bridge (`[room] text`) |
 | **Support personas** | Invited via the room link (no prefix restriction) | Text-only via the bridge |
@@ -89,7 +96,7 @@ the invitation (with the recipients line) as a **notification only**.
 > as a command to join. Joining is a **persona action driven by its scheduled
 > state**, not a technician step: no SSH needed.
 
-### 2. Join the meeting
+### 2. Join the unscheduled room in this example
 
 The chair opens the room link in a browser. **There is no login/authentication**
 — the chair just enters with their display name. Being the **first to enter**,

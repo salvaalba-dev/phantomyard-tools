@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Use the shared writer for scheduled invitations.** Native invitation
+  requests and configured flag-based tools share the schedule and publish the
+  access window after the order is verified. With
+  `allowConcurrentMeetings: 0` (the default), a conflict returns the next
+  available time. `invite.legacy_scheduled_orders` preserves the configured
+  writer and route settings when the manifest is reapplied.
+  [Scheduled-order routes](docs/scheduled-access.md#reapplying-existing-scheduled-order-routes)
+- **Draft invitations with scoped participant and moderator access.** An
+  authenticated runtime can reserve a room and return a draft containing a
+  common attendee link. The deployment can deliver personal moderator access
+  in the verified chat or verify the moderator through the browser. The
+  requester reviews and sends the draft.
+  [Single-link invitations](docs/single-link-invitations.md)
+
 - **The invitation tool checks the recorder before inviting (v0).**
   `tools/meeting-invite.sh` now asks the bridge (`GET /status` →
   `recorder.ready`, the read-only capability PhantomBridge surfaces from the
