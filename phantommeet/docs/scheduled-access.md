@@ -72,6 +72,44 @@ without a Telegram route can continue using its existing verified command
 channel; it needs a corresponding browser-to-channel adapter to offer a host
 button in that channel.
 
+## Deriving routes from PhantomOrg
+
+Publish the roles that can convene meetings in their own departments in the
+PhantomOrg model. Each role must reference a department in that model.
+
+```yaml
+policies:
+  # Include the organization's existing access_levels and security_categories.
+  phantommeet:
+    convening_roles: [training_coordinator, project_coordinator]
+```
+
+For a base manifest with scheduled access and an invitation tool, rerun
+`phantommeet derive` and the normal persona provisioning step after publishing
+the policy. The derived manifest enables the invitation tool for the actors
+holding those roles and preserves existing explicit grants.
+
+Run the following command as the operator after publishing the same policy.
+The files must be trusted, absolute paths and share the same schedule and Jitsi
+deployment. The issuer configuration provides the existing trusted accounts;
+PhantomOrg provides the authorization and the actor's public Telegram handle.
+
+```sh
+phantommeet derive-routes --writer /etc/phantommeet/writer.json \
+  --issuer /etc/phantommeet/issuer.json --access /etc/phantommeet/access.json
+```
+
+The command prints the reconciled `writer` and `access` configurations. Install
+each object using the deployment's normal configuration publisher and reload
+the access service. Keep the existing delegate launcher and account allowlist
+in sync with the writer listeners. The command preserves preexisting manual
+routes and removes routes it generated when the role or account is no longer
+present. Roles and department membership are checked against the current policy
+when a managed account submits an order. Requester authorization remains
+independent: the requester must have a verified channel and an existing route
+to the convening department. An actor without a published Telegram handle has
+no automatically generated Telegram button route.
+
 ## Verification
 
 Use an isolated Jitsi stack or a dedicated conference component before enabling

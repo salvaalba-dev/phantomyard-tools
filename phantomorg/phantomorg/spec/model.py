@@ -163,6 +163,7 @@ class Policies:
     access_levels: dict[str, AccessLevel]
     security_categories: dict[str, SecurityCategory]
     phantomview: dict | None = None
+    phantommeet: dict | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> Policies:
@@ -183,6 +184,7 @@ class Policies:
             access_levels=levels,
             security_categories=cats,
             phantomview=copy.deepcopy(d.get("phantomview")),
+            phantommeet=copy.deepcopy(d.get("phantommeet")),
         )
 
 

@@ -14,12 +14,14 @@ responsible/lead/support).
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from .manifest import ManifestError
+from .org_routes import conveners
 
 DEFAULT_DERIVE = {
     "directive_roles": [],  # org roles -> responsible (full: any room + recordings)
@@ -153,6 +155,19 @@ def derive_manifest(
             roles[pid] = "support"
         # actors whose role is not in the derive rules keep no capability.
 
+    invite = deepcopy(base.get("invite", {}))
+    if "phantommeet" in org_model.get("policies", {}) and invite.get(
+        "scheduled_access_origin"
+    ):
+        try:
+            eligible = conveners(org_model)
+        except ValueError as exc:
+            raise ManifestError(str(exc)) from exc
+        invite["roles"] = sorted(set(invite.get("roles", [])) | eligible.keys())
+        for pid in eligible:
+            if roles.get(pid) != "responsible":
+                roles[pid] = "lead"
+
     # --- escalation map (support/lead actor -> responsible actor) ----------
     # The org model is the single source of truth for *who escalates to whom*:
     # each support role's escalation target comes from the org's
@@ -221,7 +236,7 @@ def derive_manifest(
         "legacy_kb_files": base.get("legacy_kb_files", []),
         "kb_appendix": base.get("kb_appendix", []),
         "infra": base.get("infra", {}),
-        "invite": base.get("invite", {}),
+        "invite": invite,
         "tools": base.get("tools", []),
     }
     return manifest, warnings

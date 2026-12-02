@@ -271,7 +271,7 @@ _HUMAN_KEYS = {
     "email",
     "counterpart_persona",
 }
-_POLICIES_KEYS = {"access_levels", "security_categories", "phantomview"}
+_POLICIES_KEYS = {"access_levels", "security_categories", "phantomview", "phantommeet"}
 _ACCESS_LEVEL_KEYS = {"label", "categories"}
 _SECURITY_CATEGORY_KEYS = {"label", "scope", "owner", "parent"}
 _ESCALATION_KEYS = {"from", "to", "condition", "cross_department", "kind"}
@@ -512,6 +512,16 @@ def validate_shape(raw: dict) -> None:
     # PhantomView owns and validates the semantics of its policy namespace.
     if "phantomview" in policies:
         _require_mapping(policies["phantomview"], "policies.phantomview")
+    if "phantommeet" in policies:
+        meeting = _require_mapping(policies["phantommeet"], "policies.phantommeet")
+        _reject_unknown_keys(meeting, {"convening_roles"}, "policies.phantommeet")
+        roles = meeting.get("convening_roles", [])
+        _require_string_list(roles, "policies.phantommeet.convening_roles")
+        scoped_roles = {role["id"] for role in raw["roles"] if role.get("department")}
+        if len(roles) != len(set(roles)) or set(roles) - scoped_roles:
+            raise ShapeError(
+                "policies.phantommeet.convening_roles: duplicate or unscoped role"
+            )
     for key in ["access_levels", "security_categories"]:
         _require(policies, key, "policies")
 

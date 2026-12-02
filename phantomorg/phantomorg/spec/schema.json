@@ -220,6 +220,17 @@
           "type": "object",
           "description": "Opaque PhantomView policy namespace; semantics are validated by PhantomView."
         },
+        "phantommeet": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "convening_roles": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1}
+            }
+          }
+        },
         "access_levels": {
           "type": "object",
           "additionalProperties": {
