@@ -340,7 +340,11 @@ path and load it on the conference MUC. Set
 shared only with the bridge. Keep the JWT signing key in the issuer
 and Jitsi's token validator.
 The bridge must receive MUC presence with the real JID exposed to it.
-The organizer bridge option is disabled by default.
+The organizer bridge option is disabled by default. During a staged
+rollout, set `rooms` under `organizerIdentity` to a nonempty list of
+exact room names where the Jitsi endpoint already stamps organizer
+presence. Other rooms keep their existing presentation permissions.
+Omitting `rooms` requires the attestation in every managed room.
 
 Apply `patches/phantombot-organizer-issuer.patch` to the compatible native
 listener. A root-owned, non-writable `/etc/phantommeet/host-link-routes.json`
