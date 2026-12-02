@@ -16,6 +16,23 @@ from .request_defaults import _rows, _text
 from .schedule import PREFIX, plan, publish_window, read_window
 
 FIELDS = ("room", "title", "requester", "department", "ordered_by")
+GRANT_FIELDS = {"requester", "role", "department"}
+
+
+def _has_requester_grant(principal, human, department):
+    grants = principal.get("requesterGrants", [])
+    if not isinstance(grants, list) or not all(
+        isinstance(grant, dict)
+        and grant.keys() == GRANT_FIELDS
+        and all(isinstance(value, str) and value.strip() for value in grant.values())
+        for grant in grants
+    ):
+        raise ValueError("Invalid verified requester grants")
+    return {
+        "requester": human["id"],
+        "role": human.get("role"),
+        "department": department,
+    } in grants
 
 
 def writer_argv(config, org, uid, order):
@@ -52,10 +69,12 @@ def writer_argv(config, org, uid, order):
         isinstance(value, str) for value in requesters
     ):
         raise ValueError("Invalid authorized requester list")
+    granted = _has_requester_grant(principal, human, department)
     if not any(human.get(field) for field in ("telegram_user_id", "npub")) or not (
         human.get("counterpart_persona") == persona
         or roles.get(human.get("role"), {}).get("department") == department
         or human["id"] in requesters
+        or granted
     ):
         raise ValueError("Requester has no verified route to this department")
     order["requester"] = human["id"]
