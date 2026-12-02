@@ -14,7 +14,9 @@ from urllib.parse import urlencode
 import yaml
 
 ROOM = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
-HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+HOST = re.compile(
+    r"(?P<name>[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::(?P<port>[1-9][0-9]{0,4}))?"
+)
 ISSUER = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 CHANNEL_FIELDS = {"telegram": "telegram_user_id", "nostr": "npub"}
 LIFETIME = 600
@@ -25,6 +27,7 @@ def b64(data):
 
 
 def organizer_link(org, evidence, *, host, issuer, key, now):
+    endpoint = HOST.fullmatch(host) if isinstance(host, str) else None
     room, channel, sender, organizer = (
         evidence.get("room"),
         evidence.get("sender_channel"),
@@ -37,7 +40,11 @@ def organizer_link(org, evidence, *, host, issuer, key, now):
         or channel not in CHANNEL_FIELDS
         or not isinstance(sender, str)
         or not sender
-        or not HOST.fullmatch(host)
+        or not endpoint
+        or (
+            endpoint["port"]
+            and (endpoint["port"] == "443" or int(endpoint["port"]) > 65535)
+        )
         or not ISSUER.fullmatch(issuer)
         or len(key) < 32
     ):
@@ -65,7 +72,7 @@ def organizer_link(org, evidence, *, host, issuer, key, now):
     claims = {
         "aud": "jitsi",
         "iss": issuer,
-        "sub": host,
+        "sub": endpoint["name"],
         "room": room,
         "iat": now,
         "nbf": now - 5,
