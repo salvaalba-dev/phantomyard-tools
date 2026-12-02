@@ -70,12 +70,22 @@ def proof_link(
     if order["room"] != room or order["ordered_by"] != persona:
         raise ValueError("Room order does not match the receiving persona")
     org = yaml.safe_load(Path(config["orgFile"]).read_text(encoding="utf-8"))
+    requester = order["requester"]
+    organizer_ids = [
+        human["id"]
+        for human in org["humans"]
+        if isinstance(human.get("id"), str)
+        and isinstance(requester, str)
+        and human["id"].casefold() == requester.casefold()
+    ]
+    if len(organizer_ids) != 1:
+        raise ValueError("Room order must identify exactly one PhantomOrg organizer")
     key = Path(config["keyFile"]).read_bytes().strip()
     return organizer_link(
         org,
         {
             "room": room,
-            "organizer": order["requester"],
+            "organizer": organizer_ids[0],
             "sender_channel": channel,
             "sender_id": sender,
         },
