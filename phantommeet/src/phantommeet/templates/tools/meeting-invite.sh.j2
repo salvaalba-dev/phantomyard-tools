@@ -34,6 +34,7 @@
 #   --force               Convene even when the recorder is not ready (the
 #                         meeting is not recorded; see the recorder preflight)
 #   --dry-run             Print everything without sending anything
+#   --order-only          Verify and store the order without notifying or enrolling
 #
 # Recorder preflight: before sending any invitation this tool asks the bridge
 # (GET /status -> recorder.ready) whether the recorder is usable. If it is not,
@@ -98,6 +99,7 @@ PASSWORD_VAULT=""
 PASSWORD_FILE=""
 FORCE=0
 DRY_RUN=0
+ORDER_ONLY=0
 INVITE_ARGS=("$@")
 
 while [[ $# -gt 0 ]]; do
@@ -115,6 +117,7 @@ while [[ $# -gt 0 ]]; do
     --password-file) PASSWORD_FILE="$2"; shift 2 ;;
     --force) FORCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --order-only) ORDER_ONLY=1; shift ;;
     *) echo "unknown option: $1" >&2; usage ;;
   esac
 done
@@ -123,6 +126,10 @@ done
   echo "error: --title, --datetime and --recipients are required" >&2
   usage
 }
+if [[ "$ORDER_ONLY" -eq 1 && ${#ORDER_WRITER[@]} -eq 0 ]]; then
+  echo "error: --order-only requires invite.order_writer" >&2
+  exit 2
+fi
 
 # Optional defaults use the live PhantomOrg model and the verified runtime
 # envelope. A title is matched only against exact catalog ids/names. Ambiguous
@@ -178,14 +185,14 @@ fi
 
 # Enrollment reloads the persona service. Keep the invitation in its own
 # user scope so it survives when invoked as a tool by that service.
-if [[ ${#ROOM_ENROLLER[@]} -gt 0 && "$DRY_RUN" -eq 0 && "${PHANTOMMEET_INVITE_SCOPE:-}" != 1 ]]; then
+if [[ ${#ROOM_ENROLLER[@]} -gt 0 && "$DRY_RUN" -eq 0 && "$ORDER_ONLY" -eq 0 && "${PHANTOMMEET_INVITE_SCOPE:-}" != 1 ]]; then
   echo "Running the invitation in a separate user scope; see the phantommeet-invite journal."
   exec systemd-run --user --scope --quiet --collect -- env PHANTOMMEET_INVITE_SCOPE=1 \
     systemd-cat --identifier=phantommeet-invite bash "$0" "${INVITE_ARGS[@]}"
 fi
 
-# --- resolve the phantombot binary (skipped in --dry-run) ------------------
-if [[ "$DRY_RUN" -eq 0 ]]; then
+# --- resolve the phantombot binary only when sending an invitation --------
+if [[ "$DRY_RUN" -eq 0 && "$ORDER_ONLY" -eq 0 ]]; then
   if ! command -v "$PHANTOMBOT_BIN" >/dev/null 2>&1; then
     for cand in "$HOME/.local/bin/$PHANTOMBOT_BIN" "$HOME/.local/bin/phantombot"; do
       if [[ -x "$cand" ]]; then
@@ -363,7 +370,7 @@ fi
 # If the recorder is not ready the invitation is withheld and the responsible
 # persona is notified; --force convenes anyway, without recording. --dry-run is
 # a pure preview (no network, no side effects) and therefore never gates.
-if [[ "$DRY_RUN" -eq 0 ]]; then
+if [[ "$DRY_RUN" -eq 0 && "$ORDER_ONLY" -eq 0 ]]; then
   recorder_preflight || {
     if [[ "$FORCE" -eq 1 ]]; then
       echo "warning: recorder not ready — ${RECORDER_REASON}; --force given: convening WITHOUT recording" >&2
@@ -395,6 +402,11 @@ if [[ ${#ORDER_WRITER[@]} -gt 0 ]]; then
         exit 2
       }
   fi
+fi
+
+if [[ "$ORDER_ONLY" -eq 1 ]]; then
+  printf 'room       : %s\nlink       : %s/%s\n' "$room_name" "${MEET_BASE_URL%/}" "$room_name"
+  exit 0
 fi
 
 # Enroll only after the authoritative order is verified.

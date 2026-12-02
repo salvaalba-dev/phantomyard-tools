@@ -74,6 +74,32 @@ with the same context. `--dry-run` calls neither adapter nor bridge nor notifier
 its order preview does **not** certify destination validity. Routing flags without
 a configured adapter fail rather than silently discard the requested destination.
 
+`--order-only` registers and verifies the order and prints the ordinary
+meeting URL. It skips recorder preflight, room enrollment, and notifications.
+
+### Delegate order writes without sharing credentials
+
+Point `invite.order_writer` at a fixed operator-owned launcher, for example
+`[/usr/bin/sudo, -n, /opt/meeting-orders/delegate]`. Install the PhantomMeet
+package in a protected Python runtime. The launcher must run
+`python3 -I -m phantommeet.order_delegate /etc/meeting-orders/delegate.json`
+with that fixed config path, followed by the invitation arguments. Grant
+only the specific launcher with `NOPASSWD: NOSETENV:` to the provisioned
+accounts. Keep the launcher, config, writer and parent directories owned by
+root or a trusted installer and unwritable by listeners. The backend writer
+uses the service's existing credentials and must implement the verification
+and serialization contract above.
+
+The config contains `orgFile`, the absolute `writer` argv prefix, and
+`listeners`, keyed by each allowed Unix UID. Each entry supplies its
+`persona` and optionally an operator-approved list of canonical human IDs as
+`requesters`. The current PhantomOrg role must assign the persona to the
+requested department. The requester must have a registered Telegram or
+Nostr identity and be the persona's human counterpart, a member of its
+department, or explicitly authorized in that listener entry. The order
+records a canonical identity. The separate host-link issuer checks that the
+authenticated channel sender matches that identity before issuing a link.
+
 ## Recording-side integration
 
 The post-meeting pipeline and Jibri finalizer are deployment services, outside
