@@ -100,6 +100,13 @@ department, or explicitly authorized in that listener entry. The order
 records a canonical identity. The separate host-link issuer checks that the
 authenticated channel sender matches that identity before issuing a link.
 
+Grant the launcher only to personas already authorized to convene meetings.
+Support personas keep using the escalation route in their meeting protocol.
+The responsible persona records the original verified human and destination
+department. The order's `ordered_by` stays the responsible persona and the
+human requests the host link from that persona. The support persona can
+participate in the room using its existing permissions.
+
 ## Recording-side integration
 
 The post-meeting pipeline and Jibri finalizer are deployment services, outside
