@@ -54,6 +54,19 @@ def test_native_listener_and_verified_order_issue_room_bound_link(issuer):
     assert url.query.startswith("jwt=")
 
 
+def test_order_requester_case_resolves_to_the_same_canonical_id(issuer):
+    expected = issue(issuer)
+    issuer[2]["requester"] = "Human"
+    assert issue(issuer) == expected
+
+
+def test_case_insensitive_requester_collision_fails_closed(issuer):
+    with issuer[0]["orgFile"].open("a", encoding="utf-8") as org:
+        org.write("  - id: Human\n    telegram_user_id: 932\n")
+    with pytest.raises(ValueError):
+        issue(issuer)
+
+
 @pytest.mark.parametrize("peer", [(999, 1500, 1000), (123, 1501, 1000)])
 def test_rejects_other_process_or_user(issuer, peer):
     with pytest.raises(ValueError):
