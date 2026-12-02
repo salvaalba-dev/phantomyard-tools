@@ -133,8 +133,8 @@ policies:
 ```
 
 For a base manifest with scheduled access and an invitation tool, rerun
-`phantommeet derive` and the normal persona provisioning step after publishing
-the policy. The derived manifest enables the invitation tool for the actors
+`phantommeet derive-manifest` and the normal persona provisioning step after
+publishing the policy. The derived manifest enables the invitation tool for the actors
 holding those roles and preserves existing explicit grants.
 
 Run the following command as the operator after publishing the same policy.

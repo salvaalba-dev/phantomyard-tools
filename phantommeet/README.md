@@ -1,227 +1,165 @@
 # PhantomMeet
 
-### Uploading a file to a presenter catalog
+PhantomMeet adds meeting workflows to [PhantomOrg](../phantomorg/) personas.
+It provisions persona tools and meeting instructions, records verified meeting
+orders, and integrates with a self-hosted Jitsi deployment for scheduled access,
+moderation, and post-meeting work.
 
-An operator can upload an approved local PDF, MP4, or WebM without a shell
-account on the meeting server when the organization enables the presenter
-upload service. Obtain the organization's HTTPS endpoint and a credential
-scoped to the target persona and department. Supply the credential to the
-client through `PHANTOMMEET_UPLOAD_TOKEN` from your local secret store.
+| Capability | What it provides |
+| --- | --- |
+| Scheduled invitations | Verified meeting orders, a shared agenda, and proposed alternatives when a slot is occupied |
+| Attendee and moderator access | A common participant link and moderator access through a configured, verified route |
+| Persona participation | Text participation through PhantomBridge, with presenter functions on equipped deployments |
+| Presenter catalogs | Scoped upload, reuse, and deletion of meeting media |
+| Recording and follow-up | Optional recording, transcription, summaries, and artifact delivery through the deployment's integrations |
 
-```bash
-phantommeet upload-media --endpoint https://meet.example.org/presenter-upload \
-  --room meeting-123 --persona example --type pdf --alias agenda agenda.pdf
-phantommeet upload-media --endpoint https://meet.example.org/presenter-upload \
-  --room meeting-123 --persona example --type video --alias intro intro.mp4
-```
+Read the [meeting workflow](docs/meeting-workflow.md) for the human experience or
+[scheduled access](docs/scheduled-access.md) to provision the server components.
 
-Use the room name from the verified meeting order. With meeting catalogs
-enabled, the copy is available in that meeting when a moderator asks the
-persona to show it. Registration does not overwrite existing aliases.
+## Install and preview
 
-A moderator can also enter `Example, show Drive <file link> as agenda` to
-share a PDF or export a Google document to the meeting catalog, or
-`Example, open web https://example.com/` to share a public page live.
-`Example, stop sharing` ends the current presentation.
-
-Catalog copies remain available until a human with a deletion grant removes
-them. Use `copy-media --from-room ROOM --room ROOM --type pdf --alias NAME`
-to reuse a copy within the same department. Use `delete-catalog --room ROOM
---yes` for one meeting or `delete-catalog --all-in-department DEPARTMENT --yes`
-for the department. All three commands take `--endpoint` and `--persona`.
-Recording, transcription and document ingestion do not handle these copies.
-
-**Agnostic meeting capabilities layer for PhantomOrg-provisioned personas.**
-
-PhantomMeet gives AI personas of any PhantomOrg-provisioned organization
-everything they need to run, join, and follow up on meetings:
-
-- **Participate** in meeting rooms as text-only attendees via a bridge
-- **Record** meetings and **list** recordings
-- **Transcribe** and **store** each meeting's artifacts where its responsible decides
-- **Upload** artifacts to Google Drive with the **Google Drive API** via
-  `workspace.py drive-upload` (a persona whose workspace tooling already has
-  Drive access — service account with domain-wide delegation or OAuth2).
-  See [docs/SPEC.md §6.1](docs/SPEC.md#61-storing-artifacts--google-drive-api-upload-reference-case)
-- **Logistics**: create/invite/open meetings from Google Calendar
-- **Configurable invitation card**: multi-line template with tokens
-  (`%TITLE%`, `%RECIPIENTS%`, `%DATETIME%`, `%LINK%`, `%ROOM%`,
-  `%PASSWORD_LINE%`), validated at load — `%TITLE%`, `%DATETIME%`, `%LINK%`
-  mandatory, the rest optional. Set via `pm apply --ask-card` (interactive)
-  or `--card-file FILE` (one-shot); `base` restores the packaged template,
-  `clear` falls back to the built-in ES/EN format. Room passwords are
-  **declared** (`--password-vault`/`--password-file`) but **never read nor
-  broadcast**: the card shows a "shared separately" notice.
-- **Unified recording naming**: meeting room name == recording file name
-  (`{YYYY-MM-DD}-{HH-MM}_{topic}`); recording storage in the org's
-  `storage.drive_folder` (e.g. `Grabaciones`).
-
-It is an **update package applied on top of a PhantomOrg installation**: it
-adds knowledge, tools and configuration to the provisioned personas without
-breaking the existing installation.
-
-## Agnostic by design
-
-PhantomMeet contains **zero hardcoded organization data**. Everything
-organization-specific lives in a single YAML **manifest**:
-
-```yaml
-org: my-org
-language: en            # en | es  (language of generated persona content)
-bridge:
-  relay: ws://host:7777
-  npub: npub-bridge
-rooms:
-  suffix: "@conference.domain"
-  naming: "{YYYY-MM-DD}-{HH-MM}_{topic}"
-roles:                  # persona → directive role
-  maria: responsible
-  juan: support
-permissions:
-  full: [maria]
-  restricted:
-    projectx: [juan]
-storage:
-  decided_by: responsible   # the tool never imposes a location
-  cleanup_after_confirm: true
-```
-
-See `examples/example-org.yaml` for a complete reference manifest.
-
-## What it applies (idempotent)
-
-Per persona, PhantomMeet manages:
-
-- `kb/procedures/Meetings.md` — role-aware meeting protocol with OKF
-  frontmatter; the generated body lives between `<!-- phantommeet:start/end -->`
-  markers, so anything the persona adds outside the markers is preserved
-- `MEMORY.md` — a one-line pointer to `kb/procedures/Meetings.md` between
-  `<!-- phantommeet:start -->` / `<!-- phantommeet:end -->` markers (procedural
-  content stays in the KB, never in the persona's curated memory)
-- `phantomchat.json` — private relay ensured present (its position is left
-  untouched: the runtime resolves the list from the served source); bridge npub
-  registered in `relay_npubs` (phantombot's untrusted relay tier — never
-  `allowed_npubs`, which is a trust grant) and evicted from `allowed_npubs` when
-  a legacy apply
-  left it there, with the owned delta recorded to
-  `.phantommeet-phantomchat.delta.json` so the patch is reversible
-- `legacy_kb_files` — deprecated **in place** (a `> Superseded by
-  [[procedures/Meetings]]` banner is prepended); files are never deleted, so
-  the KB wikilink graph stays intact
-
-Re-running the apply is safe: unchanged files are skipped.
-
-## Usage
-
-> **New to PhantomMeet?** Read the [Meeting Workflow — Human User Guide](docs/meeting-workflow.md) first: it explains how a real meeting works end to end, with no technical knowledge required.
+Run these commands from the `phantommeet/` directory in the repository. The CLI
+requires Python 3.10 or later. The generated shell tools require Bash. The
+scheduled order delegate and organizer service require Linux.
+Use a Linux checkout to preserve Unix line endings in shell scripts. If you
+prepare a deployment archive on Windows, run `git -c core.autocrlf=false archive`
+so the archive keeps Unix line endings.
 
 ```bash
-# Derive the manifest from a PhantomOrg org model + base manifest
-pm derive-manifest --org organizations/<org>/org.yaml \
-                  --base examples/<org>.base.yaml \
-                  --out examples/<org>.yaml
-
-# Validate a manifest
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+pm --help
 pm validate --manifest examples/example-org.yaml
-
-# Preview every change without writing
-pm apply --manifest examples/example-org.yaml \
-         --target ~/.local/share/phantombot/personas --dry-run
-
-# Apply
-pm apply --manifest examples/example-org.yaml \
-         --target ~/.local/share/phantombot/personas
-
-# Apply, with optional interactive card setup
-pm apply --manifest examples/example-org.yaml \
-         --target ~/.local/share/phantombot/personas --ask-card
-
-# Verify infrastructure is healthy (read-only) + personas fully applied.
-# Report goes to the screen AND to a log file (default
-# ~/.local/state/phantommeet/check-infra.log; --log FILE to choose, --no-log to
-# disable). Run this on every host at deployment time — it is the
-# prerequisites check for the third-party software PhantomMeet needs.
-pm check-infra --manifest examples/example-org.yaml \
-               --target ~/.local/share/phantombot/personas
-
-# Reverse PhantomMeet's owned changes (phantomchat relay + bridge npub, the
-# allowlist eviction, Meetings.md block, MEMORY.md section) without touching
-# unrelated operator configuration.
-pm unapply --manifest examples/example-org.yaml \
-            --target ~/.local/share/phantombot/personas
 ```
 
-The manifest is **derived, not edited**: `derive-manifest` reads the
-organization hierarchy from a PhantomOrg `org.yaml` (directive org roles
-→ `responsible`, support org roles → `support` with a restricted room
-prefix). See [`docs/SPEC.md` §5.1](docs/SPEC.md#51-deriving-the-manifest-from-a-phantomorg-org-model).
+Derive an organization manifest from its PhantomOrg model and a deployment base.
+See the [example base](examples/base.example.yaml) and
+[complete example manifest](examples/example-org.yaml) for the file structure.
+Use `pm discover --help` to locate existing persona directories and organization
+models before choosing the apply target.
 
-`check-infra` probes the endpoints declared in the manifest's `infra` section
-(HTTP, WebSocket NIP-01 round-trip, read-only commands, file/env checks for
-local tooling like whisper + summary keys) and verifies every persona is fully
-applied. Checks may declare `host:` to run only on a given machine
-(`--host vps`); non-matching ones are SKIPped, not failed. Run it on the
-meeting host for a complete check. Exit code 0 = healthy. The report is
-printed to the screen **and** appended to a log file (`--log FILE`, default
-`~/.local/state/phantommeet/check-infra.log`, disable with `--no-log`) — this
-is the deployment prerequisites check: PhantomMeet documents its
-third-party needs but never installs them; run `check-infra` on each host at
-deploy time to verify availability and catch anything missing. See
-[`docs/SPEC.md` §5.2](docs/SPEC.md#52-infrastructure-verification-pm-check-infra)
-and [`§11.5`](docs/SPEC.md#115-deployment-prerequisites-check-pm-check-infra---log).
+```bash
+pm derive-manifest --org ./org.yaml --base ./meet.base.yaml --out ./meet.yaml
 
-## Repository Layout
-
-```
-phantommeet/
-├── README.md
-├── LICENSE                # MIT
-├── CHANGELOG.md
-├── pyproject.toml         # Package: v0.3.0, Python ≥3.10, deps PyYAML/Jinja2/click
-├── install.sh             # Portable install (symlinks bin/ to PATH)
-├── bin/                   # CLI wrappers: pm, phantommeet (+ .cmd for Windows)
-├── docs/                  # SPEC.md, meeting-workflow.md
-├── examples/              # Base + derived reference manifests (org-agnostic, placeholders)
-├── src/phantommeet/       # Package: manifest, derive, infra, apply, discovery, CLI
-│   └── templates/
-│       ├── kb/            # Meeting protocol templates (en/es)
-│       ├── memory/        # MEMORY section templates (en/es)
-│       └── tools/         # meeting-invite.sh.j2 (invitation card template)
-├── tests/                 # test_smoke.py + fixtures (7 tests)
-└── .github/workflows/ci.yml  # Standalone CI: lint + bandit + tests + smoke
+persona_dir="$HOME/.local/share/phantombot/personas"
+pm validate --manifest ./meet.yaml
+pm apply --manifest ./meet.yaml --target "$persona_dir" --dry-run
+pm apply --manifest ./meet.yaml --target "$persona_dir"
+pm check-infra --manifest ./meet.yaml --target "$persona_dir"
 ```
 
-## Dependencies & maintenance
+`apply` manages manifest-declared tools, marked sections in `MEMORY.md` and the
+meeting protocol, and its relay entries in `phantomchat.json`. It keeps the bridge
+in the untrusted relay tier and records its relay changes for reversal. Reapply
+regenerates tool-owned content from the manifest. `check-infra` compares the
+installed persona state with the expected rendering and runs the probes declared
+in the manifest. Use `--host vps` for host-specific probes and `--no-log` to skip
+the default local log.
 
-PhantomMeet is a thin layer on top of a substantial stack: **self-hosted
-Jitsi** (Prosody, Jicofo, Jitsi Videobridge, Jibri), a **private Nostr relay**
-(locally patched), **Phantombot** personas and **Google Workspace**
-(Calendar/Drive). Transcription is done locally with **Whisper**
-(faster-whisper, no API costs).
+For a rollback of the managed memory, protocol, and relay changes, see
+`pm unapply --help`. Keep separate backups of server settings and generated
+tools before a production rollout.
 
-All of these require ongoing maintenance (security updates, relay patch
-re-basing, recording cleanup, TLS renewal, OAuth refresh). Read
-[`docs/SPEC.md` §11](docs/SPEC.md#11-infrastructure-third-party-software--maintenance)
-for the full infrastructure, dependency and maintenance obligations before
-deploying. This is **not an install-and-forget project**.
+## Schedule and join
 
-## Status
+1. A verified human requests a meeting through an authorized runtime. PhantomOrg
+   determines whether the persona may convene and the requester may use that
+   department. A configured persona route alone leaves the meeting unscheduled
+   until an authorized, verified requester is available.
+2. The common writer checks the agenda, verifies the order, and publishes the
+   window. The window runs from early opening up to, but excluding, the end.
+   `allowConcurrentMeetings` is an operator-owned writer setting and defaults to
+   `0`, which blocks overlapping windows on that agenda. A conflicting request
+   receives the next available time. The writer checks availability again if
+   the requester asks to book that alternative.
+3. With the native invitation flow, the bot replies in the authenticated chat.
+   The email draft carries the common attendee link. The moderator uses personal
+   access in their verified chat or the deployment's configured browser
+   verification mechanism. The requester reviews and sends the draft.
+4. Scheduled entry and direct Jitsi access obey the same window. The verified
+   organizer obtains moderation for the scheduled room. Guests join as
+   participants.
 
-- **2026-08-07** — Spec v0.2 (agnostic). Update package v0.2.0 implemented and
-  tested locally (idempotency verified; en/es + multi-org proven). Applied to
-  the reference installation and verified.
-- **2026-08-07** — Phase 4 E2E done in the reference deployment: Jibri
-  recording → Whisper transcription → DeepSeek summary → token-protected
-  download URLs → **Google Drive API upload** by the responsible persona
-  (`workspace.py drive-upload`) — fully autonomous, no
-  technician needed in day-to-day operation.
-- **2026-08-10** — v0.3.0: unified recording naming (`{YYYY-MM-DD}-{HH-MM}_{topic}`, room == file), `storage.drive_folder` convention, and a fully configurable invitation card (`invite.card`, mandatory-token validation, `--ask-card` / `--card-file` interactive setup, org-branded default).
+Run `pm invitation-fields` to inspect the structured contract. See
+[single-link invitations](docs/single-link-invitations.md) for the JSON fields,
+native listener requirements, browser access, and retry behavior.
 
-Development happens in the **PhantomTools monorepo**:
-PhantomMeet lives in the `phantommeet/` tool subdirectory, same pattern as
-PhantomOrg. The subtree carries its own standalone CI (lint + bandit + tests
-+ smoke).
+### Existing shell tools
 
-## License
+Set `invite.legacy_scheduled_orders` in the base manifest for configured
+flag-based tools that must keep using the common writer after reapply. The
+configuration can retain a fixed project department, request resolver, or room
+enroller for an individual route. The trusted writer still validates the
+PhantomOrg identity and scope and uses the configured Workspace identity.
 
-MIT — see [LICENSE](LICENSE).
+Use `--order-only` to write the order without sending an invitation notification
+or enrolling a group. For a migrated shell route, use `--dry-run` to check the
+route and agenda without storing a reservation. Before sending a notification,
+the shell tool checks recorder readiness. Use `--force` to convene without
+recording when the recorder is unavailable. The flag-based notification flow
+supports an optional invitation card. `pm apply --ask-card` configures that
+card, and `--card-file FILE` supplies one for a single apply.
+
+See [reapplying scheduled-order routes](docs/scheduled-access.md#reapplying-existing-scheduled-order-routes)
+and [department routing](docs/explicit-routing.md) for configuration examples.
+
+## Present and follow up
+
+On an enabled presenter deployment, an operator can upload approved PDFs, MP4s,
+and WebMs using the organization's HTTPS endpoint and a credential scoped to
+the persona and department. Supply the credential through
+`PHANTOMMEET_UPLOAD_TOKEN` from your local secret store. Use the room name from
+the verified order.
+
+```bash
+pm upload-media --endpoint https://meet.example.org/presenter-upload \
+  --room meeting-123 --persona example --type pdf --alias agenda agenda.pdf
+```
+
+A moderator can ask an equipped persona to show catalog media, present an
+approved Drive file, open a public webpage, or stop sharing. Use `pm copy-media`
+to reuse an alias within the same department and `pm delete-catalog` to remove
+copies with the appropriate deletion grant. Catalog media has its own lifecycle.
+Uploads preserve existing aliases. Run `pm copy-media --help` and
+`pm delete-catalog --help` for room and department options.
+
+Recording and follow-up depend on the enabled deployment integrations. The
+[reference workflow](docs/SPEC.md#6-meeting-lifecycle-generic) uses Jibri for
+recording, Whisper for transcription, and a configured delivery destination
+such as Google Drive. The meeting room name is also used for the recording
+filename. The [Drive upload reference](docs/SPEC.md#61-storing-artifacts--google-drive-api-upload-reference-case)
+describes the Workspace credentials and delivery workflow.
+
+## Deployment and verification
+
+- Provision the identity model and persona runtime, then install the bridge
+  and meeting infrastructure required by the features you enable. For
+  scheduled access, configure the verified order writer, organizer issuer,
+  access service, HTTPS entry point, and matching Prosody modules. Keep writer
+  settings, signing keys, and service credentials in operator-managed storage.
+  [Scheduled access provisioning](docs/scheduled-access.md#provisioning)
+- When the organization publishes new convening roles, use `pm derive-routes`
+  to reconcile the trusted writer and access configurations with PhantomOrg.
+  Deploy the native listener adapter for authenticated chat requests.
+  [Route derivation](docs/scheduled-access.md#deriving-routes-from-phantomorg)
+- Preview and apply the manifest, run `check-infra` on each relevant host, and
+  verify the deployed flow with separate moderator and guest sessions. Check a
+  free reservation, a rejected overlap with concurrency disabled, the proposed
+  alternative, and entry before opening and after closing. Verify enabled
+  recording and delivery integrations separately.
+  [Infrastructure and maintenance](docs/SPEC.md#11-infrastructure-third-party-software--maintenance)
+
+## Development
+
+From this directory, install the development dependencies and run the test suite
+on Linux. The repository CI runs Ruff, Bandit, pytest, and a packaged CLI
+smoke test.
+
+```bash
+python -m pip install -e '.[dev]'
+python -m pytest -q
+```
+
+See the [changelog](CHANGELOG.md) for changes and the [specification](docs/SPEC.md)
+for design details. PhantomMeet is distributed under the [MIT license](LICENSE).
