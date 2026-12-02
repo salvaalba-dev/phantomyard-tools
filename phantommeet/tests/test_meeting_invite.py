@@ -43,6 +43,7 @@ def _render_script(
     order_writer: list[str] | None = None,
     org_file: Path | None = None,
     room_enroller: list[str] | None = None,
+    scheduled_access_origin: str | None = None,
 ) -> Path:
     """Render the invite tool for PERSONA pointing at ``bridge_url``."""
     manifest = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
@@ -53,6 +54,8 @@ def _render_script(
         manifest["invite"]["org_file"] = str(org_file)
     if room_enroller is not None:
         manifest["invite"]["room_enroller"] = room_enroller
+    if scheduled_access_origin is not None:
+        manifest["invite"]["scheduled_access_origin"] = scheduled_access_origin
     content = render_tool_content(
         manifest["invite"]["tool"], PERSONA, manifest, manifest["language"]
     )
@@ -275,6 +278,41 @@ def test_order_only_stores_order_without_invitation_or_recorder(tmp_path: Path) 
     (order,) = _log_lines(log)
     assert order.startswith("order:")
     assert "link " in result.stdout
+
+
+def test_scheduled_invitation_returns_two_links_but_broadcasts_only_guest(tmp_path):
+    with fake_bridge({"ready": True}) as bridge:
+        script = _render_script(
+            bridge,
+            tmp_path,
+            _order_writer(tmp_path),
+            scheduled_access_origin="https://access.example.test",
+        )
+        bindir, log = _fake_phantombot(tmp_path)
+        result = _run(
+            script,
+            bindir,
+            log,
+            extra_args=(
+                *ROUTING_ARGS,
+                "--datetime",
+                "2026-08-10T17:00:00Z",
+                "--ends-at",
+                "2026-08-10T18:00:00Z",
+                "--opening-minutes",
+                "30",
+            ),
+        )
+    assert result.returncode == 0, result.stderr
+    lines = _log_lines(log)
+    order = json.loads(lines[0].removeprefix("order:"))
+    assert order["--starts-at"] == "2026-08-10T17:00:00Z"
+    assert order["--ends-at"] == "2026-08-10T18:00:00Z"
+    assert order["--opening-minutes"] == "30"
+    assert order["--room"].startswith("pm-s-")
+    assert f"/phantommeet/access/guest/{order['--room']}" in lines[1]
+    assert "/phantommeet/access/host/" not in lines[1]
+    assert f"/phantommeet/access/host/{order['--room']}" in result.stdout
 
 
 def test_group_enrollment_between_order_and_notice(tmp_path: Path, monkeypatch) -> None:

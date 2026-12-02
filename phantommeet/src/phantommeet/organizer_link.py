@@ -26,7 +26,7 @@ def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=")
 
 
-def organizer_link(org, evidence, *, host, issuer, key, now):
+def organizer_link(org, evidence, *, host, issuer, key, now, closes=None):
     endpoint = HOST.fullmatch(host) if isinstance(host, str) else None
     room, channel, sender, organizer = (
         evidence.get("room"),
@@ -69,6 +69,10 @@ def organizer_link(org, evidence, *, host, issuer, key, now):
         key, f"phantommeet-organizer-v1\n{room}\n{organizer}".encode(), hashlib.sha256
     ).hexdigest()
     expires = now + LIFETIME
+    if closes is not None:
+        expires = min(expires, closes)
+        if expires <= now:
+            raise ValueError("Meeting access has closed")
     claims = {
         "aud": "jitsi",
         "iss": issuer,

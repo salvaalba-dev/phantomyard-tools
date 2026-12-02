@@ -206,6 +206,19 @@ def normalize_invite_section(raw: dict[str, Any]) -> None:
             raise ManifestError(
                 "invite.room_enroller requires order_writer and a nonempty argv list"
             )
+    if "scheduled_access_origin" in invite:
+        from .organizer_link import HOST
+
+        origin = invite["scheduled_access_origin"]
+        if (
+            not isinstance(origin, str)
+            or not origin.startswith("https://")
+            or not HOST.fullmatch(origin.removeprefix("https://"))
+            or not invite.get("order_writer")
+        ):
+            raise ManifestError(
+                "invite.scheduled_access_origin requires a bare HTTPS origin and order_writer"
+            )
     if invite.get("send_via") not in ("phantombot-notify", "telegram-api", "manual"):
         raise ManifestError(
             "invite.send_via must be one of phantombot-notify|telegram-api|manual, "
