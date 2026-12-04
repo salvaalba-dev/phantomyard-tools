@@ -177,11 +177,54 @@ def test_real_systemd_writer_closure_recovery_drift_and_alert_delivery():
             f"#!/usr/bin/python3\nimport json,pathlib,sys\ne=json.load(sys.stdin)\nwith open({str(alerts)!r},'a') as f: f.write(json.dumps(e)+'\\n')\nprint(json.dumps(dict(delivered=not pathlib.Path({str(root / 'bad-ack')!r}).exists(),receipt='synthetic:accepted')))\n"
         )
         handler.chmod(0o700)
-        adapter = root / "alert.py"
-        from phantomdocs import workflow_policy_alert
+        from phantomdocs import workflow_policy_alert, workflow_policy_incidents
 
-        shutil.copyfile(workflow_policy_alert.__file__, adapter)
+        for module in (workflow_policy_alert, workflow_policy_incidents):
+            shutil.copyfile(module.__file__, root / Path(module.__file__).name)
+        state = root / "alert-state"
+        state.mkdir(mode=0o700)
+        clock = root / "alert-clock"
+        clock.write_text("0")
+        adapter = root / "alert.py"
+        adapter.write_text(
+            "from pathlib import Path\n"
+            "import workflow_policy_alert as alert\n"
+            "pulse = alert.incidents.pulse\n"
+            "stamp = int(Path(__file__).with_name('alert-clock').read_text())\n"
+            "alert.incidents.pulse = lambda *a, **kw: pulse(*a, **kw, "
+            "clock=lambda: stamp * alert.incidents.SECOND)\n"
+            "alert.main()\n"
+        )
+        alert_command = (
+            f"/usr/bin/python3 {adapter} --state-dir {state} --handler {handler}"
+        )
+        initialized = subprocess.run(
+            [
+                "/usr/bin/python3",
+                str(adapter),
+                "--state-dir",
+                str(state),
+                "--initialize-state",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert initialized.returncode == 0, (initialized.stdout, initialized.stderr)
+        probe = f"{tag}-probe.service"
         prefix = f"{python} -m {MODULE} --config {config_path}"
+
+        def observed(name):
+            instance = f"{tag}-alert@{name}.service"
+            journal = subprocess.run(
+                ["/usr/bin/journalctl", "--no-pager", "-o", "cat", "-u", instance],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            return f'"unit": "{name}"' in journal.stdout
 
         def install(name, body):
             path = units_dir / name
@@ -201,7 +244,11 @@ def test_real_systemd_writer_closure_recovery_drift_and_alert_delivery():
         try:
             install(
                 alert_template,
-                f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 {adapter} --handler {handler} --unit %i\nTimeoutStartSec=60\n",
+                f"[Service]\nType=oneshot\nPrivateNetwork=yes\nExecStart={alert_command} --unit %i\nTimeoutStartSec=120\n",
+            )
+            install(
+                probe,
+                f"[Service]\nType=oneshot\nPrivateNetwork=yes\nExecStart={alert_command} --unit {names['check']} --probe\nTimeoutStartSec=120\n",
             )
             install(
                 names["bridge"],
@@ -329,13 +376,7 @@ def test_real_systemd_writer_closure_recovery_drift_and_alert_delivery():
             pending = lock.with_name("policy.lock.pending")
             assert pending.exists()
             assert ctl("start", names["collect"], good=False).returncode != 0
-            wait_for(
-                lambda: (
-                    alerts.exists()
-                    and names["publish"] in alerts.read_text()
-                    and names["collect"] in alerts.read_text()
-                )
-            )
+            wait_for(lambda: observed(names["publish"]) and observed(names["collect"]))
             denied.unlink()
             ctl("start", timer)
             wait_for(
@@ -369,23 +410,25 @@ def test_real_systemd_writer_closure_recovery_drift_and_alert_delivery():
                 == hashlib.sha256(new).hexdigest()
             )
             assert ctl("start", names["check"], good=False).returncode != 0
-            wait_for(lambda: names["check"] in alerts.read_text())
+            wait_for(lambda: observed(names["check"]))
+            ctl("stop", watcher)
+
+            clock.write_text("7200")
+            ctl("start", probe)
+            accepted = alerts.read_text().splitlines()
+            assert json.loads(accepted[-1])["kind"] == "policy-alert-probe"
 
             # Successful execution without a delivery acknowledgement fails.
             (root / "bad-ack").touch()
-            instance = f"{tag}-alert@{names['check']}.service"
-            wait_for(
-                lambda: (
-                    ctl(
-                        "show", instance, "--property=ActiveState", "--value"
-                    ).stdout.strip()
-                    == "inactive"
-                )
-            )
-            assert ctl("start", instance, good=False).returncode != 0
+            clock.write_text("8101")
+            assert ctl("start", probe, good=False).returncode != 0
+            attempted = alerts.read_text().splitlines()
+            assert attempted == [*accepted, accepted[-1]]
             assert (
-                ctl("show", instance, "--property=Result", "--value").stdout.strip()
-                == "exit-code"
+                ctl(
+                    "show", probe, "--property=ExecMainStatus", "--value"
+                ).stdout.strip()
+                == "2"
             )
         finally:
             # Generated names only. No enable/disable operations or host units.
