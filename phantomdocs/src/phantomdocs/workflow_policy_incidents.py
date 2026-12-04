@@ -5,7 +5,7 @@ import json
 import os
 import re
 import stat
-import subprocess
+import subprocess  # nosec B404 -- catches transport exceptions; does not launch commands
 import tempfile
 import time
 import uuid
