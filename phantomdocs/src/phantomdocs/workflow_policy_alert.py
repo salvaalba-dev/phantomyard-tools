@@ -13,6 +13,11 @@ import stat
 import subprocess  # nosec B404 -- protected operator-selected executable, no shell
 from pathlib import PurePosixPath
 
+if __package__:
+    from . import workflow_policy_incidents as incidents
+else:
+    import workflow_policy_incidents as incidents
+
 
 def protected_handler(path):
     if (
@@ -59,7 +64,7 @@ def delivery_environment():
     return environment
 
 
-def notify(handler, unit, *, probe=False):
+def notify(handler, unit, *, probe=False, incident=None, lock_fd=None):
     if not isinstance(unit, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_.@:-]*\.(service|timer|path)", unit
     ):
@@ -70,6 +75,9 @@ def notify(handler, unit, *, probe=False):
         "kind": "policy-alert-probe" if probe else "policy-unit-failed",
         "unit": unit,
     }
+    if incident is not None:
+        event.update(schema_version=2, **incident)
+    inherited = {"pass_fds": (lock_fd,)} if lock_fd is not None else {}
     result = subprocess.run(  # nosec B603 -- root-protected fixed handler, JSON input, no shell
         [handler],
         input=json.dumps(event),
@@ -78,6 +86,7 @@ def notify(handler, unit, *, probe=False):
         timeout=55,
         check=False,
         env=delivery_environment(),
+        **inherited,
     )
     if result.returncode or len(result.stdout) > 4096:
         raise ValueError("alert delivery failed")
@@ -95,16 +104,84 @@ def notify(handler, unit, *, probe=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--handler", required=True)
-    parser.add_argument("--unit", required=True)
-    parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--handler")
+    parser.add_argument("--unit")
+    parser.add_argument("--state-dir", default="/var/lib/phantombot-alerts")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--probe", action="store_true")
+    mode.add_argument("--drain", action="store_true")
+    mode.add_argument("--initialize-state", action="store_true")
+    mode.add_argument("--healthy", action="store_true")
+    parser.add_argument("--domain", default="local")
+    parser.add_argument(
+        "--cause", choices=sorted(incidents.CAUSES), default="INTERNAL_ERROR"
+    )
+    parser.add_argument("--cycle-seconds", type=int, default=300)
+    parser.add_argument("--invocation-id")
     args = parser.parse_args()
+    needs_unit = not (args.drain or args.initialize_state)
+    if (
+        (needs_unit and not re.fullmatch(incidents.UNIT, args.unit or ""))
+        or (not needs_unit and args.unit is not None)
+        or (not args.initialize_state and not args.handler)
+        or not re.fullmatch(incidents.LABEL, args.domain)
+        or not 1 <= args.cycle_seconds <= 1800
+    ):
+        parser.error("invalid alert operation")
+    observation = None
+    if needs_unit and not args.probe:
+        invocation = args.invocation_id
+        if invocation is None and os.environ.get("MONITOR_UNIT") == args.unit:
+            invocation = os.environ.get("MONITOR_INVOCATION_ID")
+        if not invocation and args.invocation_id is None:
+            invocation = os.environ.get("INVOCATION_ID")
+        if not re.fullmatch(incidents.IDENT, invocation or ""):
+            parser.error("a monitored invocation ID is required")
+        observation = (
+            args.unit,
+            args.domain,
+            args.cause,
+            invocation,
+            args.cycle_seconds,
+            args.healthy,
+        )
+        print(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "event": "policy_check_succeeded"
+                    if args.healthy
+                    else "policy_check_failed",
+                    "unit": args.unit,
+                    "domain": args.domain,
+                    "invocation_id": invocation,
+                    "code": None if args.healthy else args.cause,
+                }
+            ),
+            flush=True,
+        )
+
+    def send(unit, incident, lock_fd):
+        return notify(
+            args.handler, unit, probe=args.probe, incident=incident, lock_fd=lock_fd
+        )
+
     try:
-        notify(args.handler, args.unit, probe=args.probe)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        print("alert delivery unavailable")
+        outcome = incidents.pulse(
+            args.state_dir,
+            send,
+            observation=observation,
+            probe=args.unit if args.probe else None,
+            initialize=args.initialize_state,
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        print("alert state unavailable")
         raise SystemExit(2) from None
-    print("alert delivery acknowledged")
+    print(f"alert {outcome}")
+    if outcome in ("retry pending", "probe failed") or (
+        args.probe and outcome != "acknowledged"
+    ):
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

@@ -15,8 +15,10 @@ from pathlib import PurePosixPath
 
 if __package__:
     from .workflow_policy_alert import delivery_environment, protected_handler
+    from .workflow_policy_incidents import CAUSES, IDENT, MAX_NOTICE_UNITS, UNIT
 else:
     from workflow_policy_alert import delivery_environment, protected_handler
+    from workflow_policy_incidents import CAUSES, IDENT, MAX_NOTICE_UNITS, UNIT
 
 
 def validate(config):
@@ -126,11 +128,14 @@ def _deliver(handler, payload):
 
 def route(config, event, *, state, now=None):
     validate(config)
+    base = {"schema_version", "kind", "unit"}
+    extra = {"incident_id", "notification_id", "phase", "cause", "units"}
+    structured = isinstance(event, dict) and event.get("schema_version") == 2
     if (
         not isinstance(event, dict)
-        or set(event) != {"schema_version", "kind", "unit"}
+        or set(event) != (base | extra if structured else base)
         or type(event["schema_version"]) is not int
-        or event["schema_version"] != 1
+        or event["schema_version"] not in (1, 2)
         or event["kind"] not in ("policy-unit-failed", "policy-alert-probe")
         or not isinstance(event["unit"], str)
         or not re.fullmatch(
@@ -140,12 +145,36 @@ def route(config, event, *, state, now=None):
         or not re.fullmatch(r"[a-z0-9-]{1,48}", state)
     ):
         raise ValueError("invalid policy alert event")
+    if structured and (
+        event["kind"] != "policy-unit-failed"
+        or not all(
+            isinstance(event[key], str) and re.fullmatch(IDENT, event[key])
+            for key in ("incident_id", "notification_id")
+        )
+        or event["phase"] not in ("opening", "reminder", "recovery")
+        or not isinstance(event["cause"], str)
+        or event["cause"] not in CAUSES
+        or not isinstance(event["units"], list)
+        or not 1 <= len(event["units"]) <= MAX_NOTICE_UNITS
+        or not all(
+            isinstance(unit, str) and re.fullmatch(UNIT, unit)
+            for unit in event["units"]
+        )
+        or event["unit"] not in event["units"]
+    ):
+        raise ValueError("invalid policy incident event")
     stamp = (
         (now or datetime.now(timezone.utc))
         .astimezone(timezone.utc)
         .strftime("%Y-%m-%dT%H:%M:%SZ")
     )
     message = f"unit={event['unit']} host={config['host']} state={state} time={stamp}"
+    if structured:
+        message = (
+            f"incident={event['incident_id']} notification={event['notification_id']} "
+            f"phase={event['phase']} cause={event['cause']} host={config['host']} "
+            f"units={','.join(event['units'])} time={stamp}"
+        )
     receipts, failed = [], []
     # Email is attempted for every incident, even after Telegram succeeds/fails.
     for channel, key in (("telegram", "telegram_chat"), ("email", "mail_to")):
@@ -208,7 +237,10 @@ def main():
         ):
             raise ValueError("invalid unit")
         state = "probe"
-        if event.get("kind") != "policy-alert-probe":
+        if (
+            event.get("kind") != "policy-alert-probe"
+            and event.get("schema_version") != 2
+        ):
             state = unit_result(unit)
         print(json.dumps(route(config, event, state=state)))
     except (OSError, ValueError, subprocess.SubprocessError):

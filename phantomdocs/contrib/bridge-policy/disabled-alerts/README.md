@@ -48,7 +48,7 @@ outside this repository.
 
 The candidate's nested delivery limits are 20 seconds for Telegram socket I/O
 and the workspace child process, 25 seconds for each transport wrapper, 55 seconds
-for the complete two-route handler, and 60 seconds for the unit. Two routes run
+for the complete two-route handler, and 120 seconds for the alert unit. Two routes run
 sequentially; 30 seconds does not enclose two 20-second sends. Remaining margin
 covers the Result lookup, startup and ledger operations. Telegram's socket timeout
 is not an end-to-end deadline; the enclosing process limits remain necessary.
@@ -57,6 +57,7 @@ both unit templates. It enforces provider < transport < handler < unit and
 requires two transport budgets plus the Result lookup to fit inside the handler,
 with positive margin. It does not duplicate the expected numeric values.
 
-Timeout after provider acceptance is still uncertain, not proof of non-delivery.
-There is no automatic retry. Review the ledger/provider state before retrying;
-`attempting` without a final receipt can follow a terminated transport process.
+The [incident queue contract](../alert-incidents.md) describes the shared state
+and optional retry timer. This disabled profile supplies no armed timer.
+The rehearsal initializes private fixture state and requires two distinct unit
+invocations before sending the synthetic opening through both routes.

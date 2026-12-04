@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry pending policy notifications through the shared incident state
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=example-policy-alerts
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/example-policy-alert/workflow_policy_alert.py --state-dir /var/lib/example-policy-alerts --handler /opt/example-alert-route/deliver-policy-alert --drain
+TimeoutStartSec=120
