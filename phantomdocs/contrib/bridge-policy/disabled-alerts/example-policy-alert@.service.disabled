@@ -11,7 +11,7 @@ UMask=0077
 Environment=PATH=/usr/bin:/bin HOME=/home/example-user LANG=C.UTF-8
 UnsetEnvironment=PHANTOMBOT_PERSONA PYTHONPATH PYTHONHOME
 WorkingDirectory=/usr/local/lib/example-alerts
-ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/example-user LANG=C.UTF-8 /usr/bin/python3 -E -s -B /usr/local/lib/example-alerts/workflow_policy_alert.py --handler /usr/local/lib/example-alerts/deliver-policy-alert --unit %i
-TimeoutStartSec=60
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/example-user LANG=C.UTF-8 INVOCATION_ID=${INVOCATION_ID} MONITOR_UNIT=${MONITOR_UNIT} MONITOR_INVOCATION_ID=${MONITOR_INVOCATION_ID} /usr/bin/python3 -E -s -B /usr/local/lib/example-alerts/workflow_policy_alert.py --state-dir /var/lib/example-policy-alerts --handler /usr/local/lib/example-alerts/deliver-policy-alert --unit %i
+TimeoutStartSec=120
 NoNewPrivileges=yes
 # No recursive OnFailure, retries, timers, dependencies or [Install] section.

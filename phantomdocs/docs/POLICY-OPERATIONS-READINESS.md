@@ -118,6 +118,8 @@ environment therefore does not automatically disable the alert adapter. Select
 an existing operator-controlled delivery route and protect its executable and
 parents. The handler receives bounded-format JSON on stdin, no policy bytes,
 paths, credentials or inherited process secrets. There is no shell evaluation.
+The [incident queue contract](../contrib/bridge-policy/alert-incidents.md)
+describes the shared persistent state, alert budget and retry wiring.
 
 The existing route's adapter must return success **and** this acknowledgement
 only after actual delivery acceptance:
@@ -142,10 +144,9 @@ installation acceptance rather than fall back to local logging.
 ### Direct Telegram and archival email
 
 `workflow_policy_alert_routes.py` implements direct Telegram as primary and an
-email trace for every incident, with the one-line format `unit=... host=...
-state=... time=...` in UTC. Empty, malformed or unavailable systemd Result
-metadata degrades to `state=unknown`; it never suppresses delivery to either
-configured route. The private configuration fixes one positive Telegram
+email trace for every incident. Structured notices include the incident ID,
+notification ID, phase, cause and affected units. Legacy probes and events retain
+the one-line unit and Result format. The private configuration fixes one positive Telegram
 user chat and one mailbox. No group/Teamup route is implicit. Email is attempted
 after either Telegram success or failure; if either required route fails, the
 adapter stays failed rather than concealing degraded delivery. A partial attempt
@@ -153,12 +154,12 @@ can therefore deliver one message while still reporting failure; do not blindly
 retry it as an idempotent operation.
 
 The launcher and `policy-alert-routes.json.example` are synthetic examples.
-Install the two stdlib files together only during a separately approved change.
+Install the dispatcher, incident module and router together during an approved change.
 Each existing protected transport wrapper receives JSON containing `channel`,
 `recipient`, `message` and `schema_version`, and must return
 `{"delivered":true,"recipient":"EXACT_CONFIGURED_RECIPIENT","receipt":"provider:42"}`.
-Telegram receives at most six seconds and email at most six seconds, within the
-outer delivery deadline. Exit success or an aggregate send count is insufficient.
+Each transport wrapper has a 25-second budget within the 55-second handler
+deadline. Exit success or an aggregate send count is insufficient.
 
 The current [PhantomBot notify source](https://github.com/salvaalba-dev/phantombot/blob/main/src/cli/notify.ts)
 broadcasts to all authorized Telegram and PhantomChat recipients, has no chat
